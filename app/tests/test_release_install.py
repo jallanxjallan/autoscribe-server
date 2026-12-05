@@ -50,11 +50,13 @@ class SelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)/'selected';(root/'app/bin').mkdir(parents=True);(root/'bin').mkdir()
             app=root/'app/bin/asc';app.write_text('print("selected-only")\n')
+            settings=root/'app/asc/settings.py';settings.parent.mkdir()
+            settings.write_text("def ledger_path(): return '/retained/ledger.sqlite'\n")
             resource=Path(td)/'resource';resource.write_text('pinned')
             revisions={'autoscribe':'a'*40};selection={}
             wrapper=root/'bin/asc';wrapper.write_text(release.launcher(root,selection,revisions))
             sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-            manifest={'revisions':revisions,'files':{root.name+'/app/bin/asc':sha(app),root.name+'/bin/asc':sha(wrapper)},'resource_files':{str(resource):sha(resource)}}
+            manifest={'revisions':revisions,'files':{root.name+'/app/bin/asc':sha(app),root.name+'/bin/asc':sha(wrapper),root.name+'/app/asc/settings.py':sha(settings)},'resource_files':{str(resource):sha(resource)}}
             (root/'manifest.json').write_text(json.dumps(manifest))
             cp=subprocess.run([sys.executable,'-I','-B',str(wrapper)],capture_output=True,text=True)
             self.assertEqual(cp.returncode,0,cp.stderr);self.assertEqual(cp.stdout.strip(),'selected-only')
@@ -97,10 +99,11 @@ class NativeBindingTests(unittest.TestCase):
                 (p/'bin').mkdir(parents=True);(p/'bin/srv-control-ingest').write_text('same')
                 (p/'manifest.json').write_text(json.dumps(manifest))
             selection=root/'current';selection.symlink_to(old)
-            with patch.object(installer,'quiescent'),patch.object(installer.os,'chown'):
+            with patch.object(installer,'quiescent') as idle, patch.object(installer,'configured_ledger',return_value=root/'ledger'),patch.object(installer.os,'chown'):
                 (new/'bin/srv-control-ingest').write_text('drift')
                 with self.assertRaisesRegex(AssertionError,'Native binary differs'):installer.bind_native(new,old,selection)
                 self.assertEqual(selection.resolve(),old)
                 (new/'bin/srv-control-ingest').write_text('same')
                 installer.bind_native(new,old,selection)
+                idle.assert_called_once_with(root/'ledger')
                 self.assertEqual(selection.resolve(),new)
