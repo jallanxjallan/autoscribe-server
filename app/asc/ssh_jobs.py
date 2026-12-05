@@ -145,8 +145,9 @@ def source_envelope(dispatch, files):
     resolved = files.pop('resolved.md')
     from .manual_client import validate_manifest, retain_manifest
     validate_manifest(dispatch, manual, original, resolved)
-    if any(manual[a] != meta[b] for a,b in [('plan','plan'),('source','source'),('source_path','source_path'),('vault_id','vault_id'),('original_sha256','raw_markdown_sha256')]):
-        raise ValueError('Manual manifest differs from dispatch metadata')
+    for a, b in [('plan','plan'),('source','source'),('source_path','source_path'),('vault_id','vault_id'),('original_sha256','raw_markdown_sha256')]:
+        if manual[a] != meta[b]:
+            raise ValueError(f'Dropbox dispatch claim mismatch: dispatch.json.{b} expected={manual[a]!r} (manual.json.{a}) actual={meta[b]!r}')
     digest = lambda data: hashlib.sha256(data).hexdigest()
     expected = 'inp_' + digest(dispatch.encode())[:32]
     fields = {'submission_id', 'record_id', 'source', 'vault_id', 'source_path',
@@ -171,8 +172,13 @@ def source_envelope(dispatch, files):
                 'content':resolved.decode('utf-8'), 'content_sha256':digest(resolved),
                 'assets':[], 'source':source, 'baggage':{'client':client}}
     if path is not None:
-        if not front(original) or front(original) != front(resolved) or not re.fullmatch(r'pln_[A-Za-z0-9]+', meta['plan']):
-            raise ValueError('Dropbox dispatch frontmatter or plan claim mismatch')
+        expected_front, actual_front = front(original), front(resolved)
+        if not expected_front:
+            raise ValueError(f'Dropbox dispatch claim mismatch: original.md.frontmatter expected=nonempty actual={expected_front!r}')
+        if expected_front != actual_front:
+            raise ValueError(f'Dropbox dispatch claim mismatch: resolved.md.frontmatter expected={expected_front!r} (original.md) actual={actual_front!r}')
+        if not isinstance(meta['plan'], str) or not re.fullmatch(r'pln_[A-Za-z0-9]+', meta['plan']):
+            raise ValueError(f'Dropbox dispatch claim mismatch: dispatch.json.plan expected=pln_[A-Za-z0-9]+ actual={meta["plan"]!r}')
         source['path'] = client['source_path'] = path
         envelope['routing'] = {'plan_id':meta['plan']}
     operation = meta['output_operation']
@@ -204,8 +210,9 @@ def prepare_dropbox(dispatch, digest, location, path, control):
     manual = json.loads((path/'manual.json').read_text())
     if record.get('status') != 'ready' or record.get('plan') not in {p['plan_id'] for p in plan_index(control)}:
         raise ValueError('Source/registered plan is not eligible for submission')
-    if record['plan'] != manual['plan'] or record['source'].get('slug') != manual['slug']:
-        raise ValueError('Prepared source differs from manifest identity')
+    for field, actual in [('plan', record['plan']), ('slug', record['source'].get('slug'))]:
+        if actual != manual[field]:
+            raise ValueError(f'Dropbox dispatch claim mismatch: prepared.{field} expected={manual[field]!r} (manual.json.{field}) actual={actual!r}')
     line = canonical(record) + b'\n'
     validate_input_record(json.loads(line))
     return line

@@ -121,3 +121,34 @@ class ManualContract(unittest.TestCase):
                 Path(os.environ['AUTOSCRIBE_MANUAL_WIRE']).write_text(json.dumps(fixture)+'\n')
 
 if __name__=='__main__':unittest.main()
+
+
+class DispatchClaims(unittest.TestCase):
+    def test_frontmatter_mismatch_values_and_valid_document(self):
+        original=b'---\r\nslug: pst_6NJ0VV5H2V3ZN1HM\r\ntype: post\r\nplan: pln_TEST\r\n---\r\nOriginal'
+        front=original[:original.index(b'Original')]
+        for resolved in (b'Expanded', front+b'Expanded'):
+            sha=lambda value: hashlib.sha256(value).hexdigest()
+            identity, revision=manual.revision_identity('a'*64,'pln_TEST',sha(original),sha(resolved))
+            manifest=dict(schema=manual.SCHEMA,batch_id='bat_'+'b'*32,revision=revision,source='a'*64,
+                source_path='Note.md',vault_id='c'*64,plan='pln_TEST',original_sha256=sha(original),
+                processing_sha256=sha(resolved),slug='pst_6NJ0VV5H2V3ZN1HM',note_type='post')
+            meta=dict(submission_id=identity,record_id='inp_'+sha(identity.encode())[:32],source='a'*64,
+                source_path='Note.md',vault_id='c'*64,plan='pln_TEST',raw_markdown_sha256=sha(original),
+                output_operation=dict(schema='autoscribe.output-operation.v1',submission_id=identity,
+                    vault_id='c'*64,representation='markdown-body.utf8',type='update',path='Note.md'))
+            files={'manual.json':json.dumps(manifest).encode(),'dispatch.json':json.dumps(meta).encode(),
+                   'original.md':original,'resolved.md':resolved}
+            with patch.object(manual,'retain_manifest') as retain:
+                if resolved == b'Expanded':
+                    with self.assertRaises(ValueError) as error:
+                        jobs.source_envelope(identity,files)
+                    self.assertIn('resolved.md.frontmatter expected='+repr(front),str(error.exception))
+                    self.assertIn("actual=b''",str(error.exception))
+                    retain.assert_not_called()
+                else:
+                    self.assertEqual(jobs.source_envelope(identity,files)['content'],resolved.decode())
+                    retain.assert_called_once()
+                    meta['plan']='pln_OTHER'; files['dispatch.json']=json.dumps(meta).encode()
+                    with self.assertRaisesRegex(ValueError,"dispatch.json.plan expected='pln_TEST'.*actual='pln_OTHER'"):
+                        jobs.source_envelope(identity,files)
