@@ -38,8 +38,16 @@ def validate_manifest(dispatch, metadata, original, resolved):
     if len(original)>1_048_576 or len(resolved)>1_048_576: raise ValueError('Source document exceeds 1 MiB')
     required = {'schema','batch_id','revision','source','source_path','vault_id',
                 'plan','original_sha256','processing_sha256','slug','note_type'}
-    if set(metadata) != required or metadata['schema'] != SCHEMA:
+    checkpoint = {'source_commit_sha', 'source_identifier', 'input_commits'}
+    if set(metadata) not in (required, required | checkpoint) or metadata['schema'] != SCHEMA:
         raise ValueError('Invalid manual submission manifest')
+    if 'source_commit_sha' in metadata:
+        if (not re.fullmatch(r'[a-f0-9]{40,64}', metadata['source_commit_sha'])
+                or metadata['source_identifier'] != metadata['slug']
+                or not isinstance(metadata['input_commits'], dict)
+                or not metadata['input_commits']
+                or any(not re.fullmatch(r'[a-f0-9]{40,64}', sha) for sha in metadata['input_commits'].values())):
+            raise ValueError('Invalid source checkpoint metadata')
     if not re.fullmatch(r'bat_[a-f0-9]{32}', metadata['batch_id']):
         raise ValueError('Invalid batch identity')
     for name in ('revision','source','vault_id','original_sha256','processing_sha256'):
@@ -131,9 +139,10 @@ def _result(row):
 def index(ledger, inflight_only=False):
     results=[]; batches={}; inflight=[]
     with closing(_read(ledger)) as db:
-        for row in db.execute("SELECT * FROM ssh_jobs WHERE state IN ('accepted','queued','running') ORDER BY accepted_at,dispatch_id"):
-            metadata=_metadata(row['dispatch_id'])
-            inflight.append({'result_id':row['dispatch_id'],'state':row['state'],'plan':metadata['plan'] if metadata else 'unknown','accepted_at':row['accepted_at'],'started_at':row['started_at']})
+        from .submission_intake import rows
+        for row in rows(db).values():
+            if row['state'] in ('submitted','accepted','queued','running','rejected','failed'):
+                inflight.append(row)
         if inflight_only: return {'schema':SCHEMA,'inflight':inflight}
         for row in db.execute("SELECT * FROM ssh_jobs WHERE state='completed' ORDER BY completed_at,dispatch_id"):
             application=_application(db,row['dispatch_id'])
@@ -156,10 +165,15 @@ def query(ledger, identities):
     if not isinstance(identities,list) or len(identities)>1024: raise ValueError('Bounded identity list required')
     states={}
     with closing(_read(ledger)) as db:
+        from .submission_intake import rows
+        submissions = rows(db)
         for identity in identities:
             validate_submission_id(identity)
             row=db.execute('SELECT * FROM ssh_jobs WHERE dispatch_id=?',(identity,)).fetchone()
             if not row:
+                if identity in submissions:
+                    states[identity] = submissions[identity]
+                    continue
                 partial=_metadata(identity)
                 states[identity]={'state':'new','batch_id':partial['batch_id'] if partial else None}
                 continue
@@ -253,6 +267,17 @@ def application(ledger, operation, identity, request, retire_runtime=None):
 def command(args, control, ledger, client):
     if not args: raise ValueError('Use index, query, fetch, claim or ack')
     op,*values=args
+    if op in ('deposit', 'notify', 'intake', 'capabilities'):
+        from . import submission_intake as intake
+        if op == 'capabilities' and not values:
+            return {'schema': SCHEMA, 'capabilities': ['durable-intake.v1', 'checkpoint.v1']}
+        if op == 'deposit' and len(values) == 4:
+            return intake.deposit(ledger, *values[:3], json.loads(values[3]))
+        if op == 'notify' and len(values) == 1:
+            return intake.notify(ledger, values[0])
+        if op == 'intake' and len(values) == 1:
+            return intake.intake(control, ledger, client, values[0])
+        raise ValueError('Invalid intake operation')
     if op=='index' and not values: return index(ledger)
     if op=='index' and values==['--inflight']: return index(ledger, inflight_only=True)
     if op=='query' and len(values)==1: return query(ledger,json.loads(values[0]))

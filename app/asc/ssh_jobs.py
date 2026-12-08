@@ -248,6 +248,12 @@ def accept_dropbox(control, ledger, client, dispatch, digest, location, path):
     if state['state'] != 'absent':
         return resume(ledger, client, dispatch, digest, state)
     record = json.loads(prepare_dropbox(dispatch, digest, location, path, control))
+    from .submission_intake import available
+    with closing(connect(ledger)) as db:
+        if available(db):
+            intake = db.execute('SELECT metadata FROM client_submissions WHERE dispatch_id=?', (dispatch,)).fetchone()
+            if intake and json.loads(intake['metadata']) != json.loads((path / 'manual.json').read_text()):
+                raise ValueError('Durable intake and package manifest differ')
     bind_release(dispatch)
     result = enqueue_record(record=record, control_db=control, ledger_db=ledger, client=client)
     with closing(connect(ledger)) as db, db:

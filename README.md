@@ -211,3 +211,45 @@ packages a reconciled application source update while reusing accepted native bi
 Common and other dependencies. This option is explicit; extension-only deployments
 still reject an application revision change. Use `install-release.py` with the existing
 reviewed preflight/idle guards. Never modify an installed immutable release in place.
+
+## Durable manual dispatch intake (DISPATCH-CLIENT-002)
+
+The `asc client capabilities` response advertises `durable-intake.v1` and
+`checkpoint.v1`. The existing `autoscribe.manual.v1` manifest accepts the optional,
+all-or-nothing fields `source_commit_sha`, `source_identifier` (canonical slug),
+and `input_commits` (absolute input path to checkpoint SHA). Existing retained
+manifests/results remain readable. Source identity, raw frontmatter, slug and NDJSON
+validation are unchanged.
+
+`asc client deposit UUID PACKAGE_SHA DROPBOX_LOCATION MANIFEST_JSON` adds an
+idempotent `client_submissions` accounting row to the existing configured SQLite
+ledger. It records submitted time, original submission ID, source/path, permanent
+slug, plan/revision, source commit, package location/checksum, state and error.
+It performs no package/source validation, enqueueing or provider work. Same-ID
+conflicts fail. Transport upload must finish before deposit; deposit must commit
+before notification. No new transport or processing queue is introduced.
+
+`asc client notify UUID` starts an independent `asc-intake-UUID` transient user
+systemd unit using the selected immutable runtime. `asc client intake UUID` runs
+inside that unit, invokes existing Dropbox validation and idempotent job submission,
+and retains pre-enqueue rejection under the original ID even without a call/job ID.
+The intake record and retrieved package manifest must agree before enqueueing.
+The normal client never invokes synchronous `asc job submit`.
+
+Read-only `client index --inflight` merges intake accounting with canonical job
+states. It includes submitted/rejected/failed records, source identifiers and
+reasons; completed results continue through the unchanged retrieval inventory.
+`client query` also returns pre-job states. Neither operation creates schema,
+reconciles submissions, changes status or connects to processing workers.
+
+A notification failure leaves state `submitted`: retry `asc client notify UUID`
+without uploading or executing a new submission. A terminated intake can be
+reconciled under the same ID; existing job acceptance remains idempotent. A recorded
+rejection/failure is not retried automatically. Inspect its error and existing job
+record before explicit operational resolution; preserve both records. No new timer
+or resident daemon is installed.
+
+Deploy via the existing immutable application-update release procedure. Preserve
+the configured ledger, incoming directories, existing packages and result receipts.
+The new accounting table is added lazily on the first deposit, never by listings.
+Install this server capability before using the updated NUC dispatch client.
