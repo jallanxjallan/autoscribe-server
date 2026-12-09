@@ -166,6 +166,9 @@ def main(stage,expected_manifest):
  for path,digest in retired.items():
   assert sha(Path(path))==digest,path
   Path(path).unlink()
+ prune=Path('/home/jeremy/.local/bin/biznet-release-prune')
+ if prune.is_file():
+  event('release_retention',records=[json.loads(line) for line in command([prune,'--root',engine.parent,'--keep',engine,'--keep',native,'--apply']).splitlines()])
  event('installation_verified',release=m['release_id'],manifest_sha256=expected_manifest,
        backup=str(backup),retired_backup=str(retired_backup),retired=list(retired),
        status='installed; existing ledger and Control preserved; no jobs submitted')
