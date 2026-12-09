@@ -19,14 +19,12 @@ for f in \
     app/autoscribe/exporter.py \
     app/autoscribe/executor.py \
     app/autoscribe/worker.py \
-    app/daemon/executord.py \
-    app/daemon/workerd.py \
-    app/daemon/responsed.py \
+    app/autoscribe/ssh_jobs.py \
     app/bin/asc; do
     [[ -f "$src/$f" ]] || fail "package missing $f"
 done
 
-printf 'Installing AutoScribe server snapshot 2026-09-30...\n'
+printf 'Installing direct-invocation AutoScribe engine...\n'
 
 systemctl --user stop autoscribe-responses.service 2>/dev/null || true
 systemctl --user stop autoscribe-worker.service 2>/dev/null || true
@@ -46,11 +44,12 @@ chmod 755 "$app/daemon/"*.py "$app/daemon/"*.sh "$app/bin/asc"
 install -m 755 "$src/extensions/prepend-seen.py" /opt/autoscribe/extensions/prepend-seen.py
 install -m 644 "$src/extensions/registry.json" /opt/autoscribe/extensions/registry.json
 ln -sfn "$app/bin/asc" "$HOME/.local/bin/asc"
-install -m 600 "$src/autoscribe.env" "$cfg/autoscribe.env"
-
-install -m 644 "$src/systemd/autoscribe-executor.service" "$unitdir/autoscribe-executor.service"
-install -m 644 "$src/systemd/autoscribe-worker.service" "$unitdir/autoscribe-worker.service"
-install -m 644 "$src/systemd/autoscribe-responses.service" "$unitdir/autoscribe-responses.service"
+if [[ ! -e "$cfg/autoscribe.env" ]]; then
+    install -m 600 "$src/autoscribe.env" "$cfg/autoscribe.env"
+else
+    chmod 600 "$cfg/autoscribe.env"
+    printf 'Preserving existing server environment configuration.\n'
+fi
 
 printf 'Compiling Python sources...\n'
 "$python" -m compileall -q "$app/autoscribe" "$app/daemon" "$app/bin"
@@ -65,10 +64,4 @@ printf 'Initializing ledger schema...\n'
 AUTOSCRIBE_LEDGER_DB="$HOME/Data/ledger.sql" "$python" "$app/daemon/init-ledger.py" >/dev/null
 
 systemctl --user daemon-reload
-systemctl --user enable --now autoscribe-executor.service
-systemctl --user enable --now autoscribe-worker.service
-systemctl --user enable --now autoscribe-responses.service
-
-printf '\nInstalled AutoScribe server snapshot 2026-09-30.\n'
-printf 'Repo ingress: Rust srv-input from master. Repo output: Rust srv-writeback to autoscribe-output.\n'
-printf 'Python responsed only coordinates pending responses and records successful Rust receipts.\n'
+printf '\nInstalled direct-invocation AutoScribe engine; no permanent job watchers enabled.\n'

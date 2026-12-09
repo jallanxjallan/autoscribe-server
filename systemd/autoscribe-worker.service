@@ -5,6 +5,7 @@ After=redis-server.service autoscribe-executor.service
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/autoscribe/autoscribe.env
+EnvironmentFile=-%h/.config/autoscribe/credentials.env
 ExecStart=/opt/autoscribe/.venv/bin/python /opt/autoscribe/app/daemon/workerd.py
 Restart=on-failure
 RestartSec=2
