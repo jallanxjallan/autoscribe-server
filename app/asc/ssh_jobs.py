@@ -208,8 +208,12 @@ def prepare_dropbox(dispatch, digest, location, path, control):
         raise ValueError('Request dispatch identity mismatch')
     from .control import plan_index
     manual = json.loads((path/'manual.json').read_text())
-    if record.get('status') != 'ready' or record.get('plan') not in {p['plan_id'] for p in plan_index(control)}:
-        raise ValueError('Source/registered plan is not eligible for submission')
+    if record.get('status') != 'ready':
+        failure = record.get('failure') or {}
+        raise ValueError('Source preparation failed [' + str(failure.get('code', 'unknown')) + ']: ' +
+                         str(failure.get('message', 'Document is not ready for submission')))
+    if record.get('plan') not in {p['plan_id'] for p in plan_index(control)}:
+        raise ValueError('Prepared plan is not registered: ' + str(record.get('plan')))
     for field, actual in [('plan', record['plan']), ('slug', record['source'].get('slug'))]:
         if actual != manual[field]:
             raise ValueError(f'Dropbox dispatch claim mismatch: prepared.{field} expected={manual[field]!r} (manual.json.{field}) actual={actual!r}')
