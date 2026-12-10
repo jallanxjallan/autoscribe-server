@@ -267,14 +267,16 @@ def application(ledger, operation, identity, request, retire_runtime=None):
 def command(args, control, ledger, client):
     if not args: raise ValueError('Use index, query, fetch, claim or ack')
     op,*values=args
-    if op in ('deposit', 'notify', 'intake', 'capabilities'):
+    if op in ('deposit', 'notify', 'retry', 'intake', 'capabilities'):
         from . import submission_intake as intake
         if op == 'capabilities' and not values:
-            return {'schema': SCHEMA, 'capabilities': ['durable-intake.v1', 'checkpoint.v1']}
+            return {'schema': SCHEMA, 'capabilities': ['durable-intake.v1', 'checkpoint.v1', 'durable-intake-retry.v1']}
         if op == 'deposit' and len(values) == 4:
             return intake.deposit(ledger, *values[:3], json.loads(values[3]))
         if op == 'notify' and len(values) == 1:
             return intake.notify(ledger, values[0])
+        if op == 'retry' and len(values) == 1:
+            return intake.retry(ledger, values[0])
         if op == 'intake' and len(values) == 1:
             return intake.intake(control, ledger, client, values[0])
         raise ValueError('Invalid intake operation')

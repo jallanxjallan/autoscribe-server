@@ -72,6 +72,30 @@ def notify(ledger, dispatch):
     return {'schema': 'autoscribe.manual.v1', 'dispatch_id': dispatch, 'state': 'submitted'}
 
 
+def retry(ledger, dispatch):
+    """Explicitly revalidate an immutable pre-acceptance rejection; never replay a job."""
+    from .ids import validate_submission_id
+    validate_submission_id(dispatch)
+    path = jobs.ROOT / dispatch
+    if not path.is_dir():
+        raise ValueError('Retained submission directory is missing')
+    fd = os.open(path / '.intake.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with closing(connect(ledger)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM client_submissions WHERE dispatch_id=?', (dispatch,)).fetchone()
+            if row is None or row['state'] != 'rejected':
+                raise ValueError('Explicit retry requires a rejected pre-acceptance submission')
+            if db.execute('SELECT 1 FROM ssh_jobs WHERE dispatch_id=?', (dispatch,)).fetchone():
+                raise ValueError('An accepted job cannot be replayed through intake retry')
+            db.execute("UPDATE client_submissions SET state='submitted',error=NULL WHERE dispatch_id=?", (dispatch,))
+    finally:
+        os.close(fd)
+    # A notification failure leaves the same durable submission recoverable via notify.
+    return notify(ledger, dispatch)
+
+
 def intake(control, ledger, client, dispatch):
     from .ids import validate_submission_id
     validate_submission_id(dispatch)

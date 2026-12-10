@@ -33,6 +33,35 @@ class IntakeContract(unittest.TestCase):
                 self.assertEqual(manual.query(ledger,[identity])['submissions'][identity]['state'],'rejected')
                 self.assertEqual(ledger.read_bytes(),before)
 
+    def test_explicit_retry_only_reopens_rejected_unaccepted_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); ledger=root/'ledger.sqlite'; incoming=root/'incoming'; incoming.mkdir()
+            identity='01234567-0123-4123-8123-0123456789ab'; digest='d'*64
+            metadata=dict(source_commit_sha='a'*40,source_identifier='slug',slug='slug',source='b'*64,source_path='Note.md',vault_id='c'*64,plan='pln_TEST',original_sha256='e'*64,revision='f'*64)
+            with patch.object(jobs,'ROOT',incoming), patch.object(jobs,'submit',side_effect=ValueError('invalid assets')):
+                intake.deposit(ledger,identity,digest,f'dropbox:ingest/dispatch/{identity}-{digest}/',metadata)
+                intake.intake(None,ledger,object(),identity)
+                with closing(intake.connect(ledger)) as db:
+                    original=dict(db.execute('SELECT * FROM client_submissions').fetchone())
+                with patch.object(intake,'notify',return_value={'state':'submitted'}) as notify:
+                    self.assertEqual(intake.retry(ledger,identity),{'state':'submitted'})
+                    notify.assert_called_once_with(ledger,identity)
+                    with self.assertRaisesRegex(ValueError,'rejected pre-acceptance'):
+                        intake.retry(ledger,identity)
+                with closing(intake.connect(ledger)) as db:
+                    current=dict(db.execute('SELECT * FROM client_submissions').fetchone())
+                for field in ('dispatch_id','package_sha256','location','metadata','submitted_at'):
+                    self.assertEqual(current[field],original[field])
+                self.assertEqual(current['state'],'submitted')
+                with closing(intake.connect(ledger)) as db,db:
+                    db.execute("UPDATE client_submissions SET state='rejected'")
+                    db.execute("INSERT INTO ssh_jobs(dispatch_id,record_id,call_id,package_sha256,state,accepted_at) VALUES(?,?,?,?,?,?)",
+                               (identity,'record','call',digest,'accepted',0))
+                with patch.object(intake,'notify') as notify:
+                    with self.assertRaisesRegex(ValueError,'accepted job cannot be replayed'):
+                        intake.retry(ledger,identity)
+                    notify.assert_not_called()
+
     def test_notification_is_separate_and_does_not_validate(self):
         with tempfile.TemporaryDirectory() as folder:
             ledger=Path(folder)/'ledger.sqlite'; identity='01234567-0123-4123-8123-0123456789ab'; digest='d'*64
