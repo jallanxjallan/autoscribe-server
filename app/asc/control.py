@@ -174,11 +174,17 @@ def validate_plan_names(records):
                 raise ControlError(f'Plan name/alias {value!r} conflicts with {owner}; choose another name or revise that plan')
 
 
-def plan_index(db_path: Path, *, repo: Path = Path('/home/jeremy/Repos/control.git'),
+def plan_index(db_path: Path, *, repo: Path | None = None,
                git_adapter: Path = Path('/home/jeremy/.local/bin/git.py')) -> list[dict]:
     """Read only the exact accepted source blobs, verifying their DB provenance."""
     import hashlib
     import subprocess
+    import os
+    if repo is None:
+        from biznet_common.deployment import configuration
+        deployment=configuration()
+        default='/opt/autoscribe/control.git' if deployment else '/home/jeremy/Repos/control.git'
+        repo=Path(os.environ.get('AUTOSCRIBE_CONTROL_REPO', default))
     with closing(connect(db_path)) as db:
         db.execute('BEGIN')
         rows = db.execute('SELECT id,source_path,source_commit,content_sha256 FROM plans ORDER BY label COLLATE NOCASE,id').fetchall()
