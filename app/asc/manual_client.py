@@ -154,7 +154,7 @@ def index(ledger, inflight_only=False):
                 raise ValueError('Completed legacy result needs explicit migration: '+row['dispatch_id'])
             result={**metadata,'result_id':row['dispatch_id'],'call_id':row['call_id'],
                     'response_sha256':row['response_sha256'],'completed_at':row['completed_at'],
-                    'application':application}
+                    'application':application,'server_id':dict(row).get('server_id')}
             results.append(result)
             batch=batches.setdefault(metadata['batch_id'],{'batch_id':metadata['batch_id'],'count':0,'sources':[]})
             batch['count']+=1; batch['sources'].append(metadata['source_path'])
@@ -181,7 +181,7 @@ def query(ledger, identities):
             metadata=_metadata(identity)
             states[identity]={'state':'applied' if row['state']=='cleaned' or (application and application['applied_at'] is not None) else ('failed' if row['state']=='completed' and _result(row)['status']!='completed' else row['state']),
                               'batch_id':metadata['batch_id'] if metadata else None,
-                              'package_sha256':row['package_sha256']}
+                              'package_sha256':row['package_sha256'],'server_id':dict(row).get('server_id')}
     return {'schema':SCHEMA,'submissions':states}
 
 
@@ -212,7 +212,7 @@ def fetch(ledger, identity):
         application=_application(db,identity)
         metadata=_metadata(identity)
         if metadata is None: raise ValueError('Missing durable source manifest')
-        return {'schema':SCHEMA,'result_id':identity,'metadata':metadata,
+        return {'schema':SCHEMA,'result_id':identity,'metadata':metadata,'server_id':dict(row).get('server_id'),
                 'response_sha256':row['response_sha256'],'response':_result(row),'response_ndjson':(jobs.ROOT/identity/'response.ndjson').read_bytes().decode('utf-8'),
                 'original_markdown':(jobs.ROOT/identity/'original.md').read_bytes().decode('utf-8'),
                 'processing_markdown':(jobs.ROOT/identity/'resolved.md').read_bytes().decode('utf-8'),'assets':source_assets(identity),'application':application}

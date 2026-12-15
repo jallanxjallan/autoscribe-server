@@ -25,13 +25,15 @@ ASC = Path(__file__).resolve().parents[1] / 'bin/asc'
 SCHEMA = '''CREATE TABLE IF NOT EXISTS ssh_jobs (
  dispatch_id TEXT PRIMARY KEY, record_id TEXT NOT NULL UNIQUE, call_id TEXT NOT NULL UNIQUE,
  package_sha256 TEXT NOT NULL, state TEXT NOT NULL, response_sha256 TEXT,
- error TEXT, accepted_at REAL NOT NULL, started_at REAL, completed_at REAL)'''
+ error TEXT, accepted_at REAL NOT NULL, started_at REAL, completed_at REAL, server_id TEXT)'''
 
 
 def initialize(ledger):
     ensure_schema(ledger)
     with closing(connect(ledger)) as db, db:
         db.execute(SCHEMA)
+        if 'server_id' not in {row[1] for row in db.execute('PRAGMA table_info(ssh_jobs)')}:
+            db.execute('ALTER TABLE ssh_jobs ADD COLUMN server_id TEXT')
 
 
 def check(dispatch, digest):
@@ -262,10 +264,11 @@ def accept_dropbox(control, ledger, client, dispatch, digest, location, path):
                 raise ValueError('Durable intake and package manifest differ')
     bind_release(dispatch)
     result = enqueue_record(record=record, control_db=control, ledger_db=ledger, client=client)
+    from biznet_common.deployment import identity
     with closing(connect(ledger)) as db, db:
-        db.execute('INSERT OR IGNORE INTO ssh_jobs (dispatch_id,record_id,call_id,package_sha256,state,accepted_at,error) VALUES (?,?,?,?,?,?,?)',
+        db.execute('INSERT OR IGNORE INTO ssh_jobs (dispatch_id,record_id,call_id,package_sha256,state,accepted_at,error,server_id) VALUES (?,?,?,?,?,?,?,?)',
                    (dispatch, result.record_id, result.call_id, digest,
-                    'failed' if result.failure else 'accepted', time.time(), result.failure))
+                    'failed' if result.failure else 'accepted', time.time(), result.failure, identity()))
     if result.failure:
         return complete_response(ledger, client, read_job(ledger, dispatch, digest))
     return launch(ledger, dispatch, digest)
