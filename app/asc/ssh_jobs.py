@@ -47,7 +47,9 @@ def read_job(ledger, dispatch, digest):
         return {'schema': 'autoscribe.job.v1', 'dispatch_id': dispatch, 'package_sha256': digest, 'state': 'absent'}
     if row['package_sha256'] != digest:
         raise ValueError('Dispatch identity already belongs to different package')
-    return {'schema': 'autoscribe.job.v1', **dict(row)}
+    result={'schema': 'autoscribe.job.v1', **dict(row)}
+    from biznet_common.outcomes import inspection
+    return inspection('asc', dispatch, result)
 
 
 def update(ledger, dispatch, state, **values):
