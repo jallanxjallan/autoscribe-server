@@ -314,6 +314,8 @@ def complete_response(ledger, client, state):
         # There is no applicable output to await; retain the existing recovery TTL.
         Call.load(call_id,client).retain_after_cleanup(client)
     outcome=read_job(ledger,state['dispatch_id'],state['package_sha256'])
+    if call.error:
+        outcome.update(error=call.error.message,failed_stage=call.error.stage,diagnostic_code=call.error.code,uncertain=call.error.uncertain)
     from biznet_common.outcomes import record
     record('autoscribe',state['dispatch_id'],outcome,inputs=str(path),artifacts=[str(path/'response.ndjson')],
         rerun='Inspect retained inputs and failure; explicitly dispatch a corrected revision. Do not automatically replay an uncertain provider call.')

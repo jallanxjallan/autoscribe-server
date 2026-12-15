@@ -130,6 +130,10 @@ def intake(control, ledger, client, dispatch):
             error = str(exc) or type(exc).__name__
         with closing(connect(ledger)) as db, db:
             db.execute('UPDATE client_submissions SET state=?,error=? WHERE dispatch_id=?', (state, error, dispatch))
+        if state in ('rejected','failed'):
+            from biznet_common.outcomes import record
+            record('autoscribe-intake',dispatch,dict(state='failed',failed_stage='intake',error=error),
+                inputs=row['location'],artifacts=[str(path)],rerun='Inspect the rejection, correct its cause, then use dispatch --retry '+dispatch+' only for pre-acceptance rejection')
         return {'schema': 'autoscribe.manual.v1', 'dispatch_id': dispatch, 'state': state, 'error': error}
     finally:
         os.close(fd)

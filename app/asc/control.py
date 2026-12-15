@@ -180,18 +180,18 @@ def plan_index(db_path: Path, *, repo: Path | None = None,
     import hashlib
     import subprocess
     import os
-    if repo is None:
-        from biznet_common.deployment import configuration
-        deployment=configuration()
-        default='/opt/autoscribe/control.git' if deployment else '/home/jeremy/Repos/control.git'
-        repo=Path(os.environ.get('AUTOSCRIBE_CONTROL_REPO', default))
+    releases=Path(os.environ.get('AUTOSCRIBE_CONTROL_RELEASES','/opt/autoscribe/control/releases'))
     with closing(connect(db_path)) as db:
         db.execute('BEGIN')
         rows = db.execute('SELECT id,source_path,source_commit,content_sha256 FROM plans ORDER BY label COLLATE NOCASE,id').fetchall()
     result = []
     for row in rows:
-        raw = subprocess.check_output([str(git_adapter), '-C', str(repo), 'show',
-            row['source_commit']+':'+row['source_path']], timeout=15)
+        if repo is None:
+            from biznet_common.source_release import read
+            raw=read(releases,row['source_commit'],row['source_path'],row['content_sha256'])
+        else:
+            raw = subprocess.check_output([str(git_adapter), '-C', str(repo), 'show',
+                row['source_commit']+':'+row['source_path']], timeout=15)
         if hashlib.sha256(raw).hexdigest() != row['content_sha256']:
             raise ControlError('Plan source checksum mismatch: '+row['id'])
         record = json.loads(raw)
