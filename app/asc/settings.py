@@ -13,10 +13,13 @@ def release_identity() -> str:
     return Path(os.environ["AUTOSCRIBE_RELEASE_ROOT"]).resolve().name
 
 
-def ledger_path(configuration=Path('/etc/autoscribe/services.toml')) -> Path:
+def ledger_path(configuration=None) -> Path:
     """Resolve the single runtime ledger setting; never create or fall back."""
     import sqlite3
     import tomllib
+    if configuration is None:
+        from biznet_common.deployment import services_policy
+        configuration = services_policy()
     value = tomllib.loads(configuration.read_text())['paths']['ledger_db']
     if not isinstance(value, str) or not Path(value).is_absolute():
         raise ValueError('paths.ledger_db must be an absolute database path')
