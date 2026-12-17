@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 
 from .models.call import Plan
@@ -175,7 +176,7 @@ def validate_plan_names(records):
 
 
 def plan_index(db_path: Path, *, repo: Path | None = None,
-               git_adapter: Path = Path('/home/jeremy/.local/bin/git.py')) -> list[dict]:
+               git_adapter: Path = Path(os.environ.get('AUTOSCRIBE_GIT_ADAPTER', '/opt/autoscribe/.venv/bin/git.py'))) -> list[dict]:
     """Read only the exact accepted source blobs, verifying their DB provenance."""
     import hashlib
     import subprocess

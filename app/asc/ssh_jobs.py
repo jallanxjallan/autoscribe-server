@@ -20,7 +20,9 @@ from .ledger import connect, ensure_schema, record_response, record_export
 from .models.call import Call, ErrorInfo, Receipt, RuntimeStore, MissingRecord
 from .worker import execute as execute_component, load_registry
 
-ROOT = Path('/home/jeremy/incoming')
+ROOT = Path(os.environ.get('AUTOSCRIBE_INTAKE_ROOT', '/var/lib/autoscribe/incoming'))
+if not ROOT.is_absolute():
+    raise ValueError('AUTOSCRIBE_INTAKE_ROOT must be absolute')
 ASC = Path(__file__).resolve().parents[1] / 'bin/asc'
 SCHEMA = '''CREATE TABLE IF NOT EXISTS ssh_jobs (
  dispatch_id TEXT PRIMARY KEY, record_id TEXT NOT NULL UNIQUE, call_id TEXT NOT NULL UNIQUE,
@@ -74,11 +76,13 @@ def launch_environment():
             'AUTOSCRIBE_EXTENSION_REGISTRY', 'AUTOSCRIBE_EXTENSION_TIMEOUT_SECONDS',
             'AUTOSCRIBE_LLM_TIMEOUT_SECONDS', 'AUTOSCRIBE_PANDOC',
             'TEMPLATES_ROOT', 'EXTENSIONS_ROOT',
-            'DROPBOX_ASSET_ROOT', 'AUTOSCRIBE_RCLONE')
+            'DROPBOX_ASSET_ROOT', 'AUTOSCRIBE_RCLONE', 'AUTOSCRIBE_INTAKE_ROOT',
+            'AUTOSCRIBE_CREDENTIAL_FILE', 'RCLONE_CONFIG', 'AUTOSCRIBE_GIT_ADAPTER')
     paths = {'AUTOSCRIBE_RELEASE_ROOT', 'AUTOSCRIBE_CONTROL_DB', 'AUTOSCRIBE_LEDGER_DB',
              'AUTOSCRIBE_EXTENSION_REGISTRY', 'AUTOSCRIBE_PANDOC',
              'TEMPLATES_ROOT', 'EXTENSIONS_ROOT',
-             'AUTOSCRIBE_RCLONE'}
+             'AUTOSCRIBE_RCLONE', 'AUTOSCRIBE_INTAKE_ROOT', 'AUTOSCRIBE_CREDENTIAL_FILE',
+             'RCLONE_CONFIG', 'AUTOSCRIBE_GIT_ADAPTER'}
     values = []
     for key in keys:
         value = os.environ.get(key)
