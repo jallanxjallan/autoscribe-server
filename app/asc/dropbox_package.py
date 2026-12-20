@@ -40,6 +40,10 @@ def retrieve(pipeline, identity, digest, remote, limit, *, read=_read):
     manifest = read(remote + MANIFEST, 65536)
     if _hash(manifest) != digest:
         raise ValueError("Dropbox manifest checksum mismatch")
+    return verify_collection(manifest, limit, lambda name, size: read(remote + name, size))
+
+
+def verify_collection(manifest, limit, read):
     entries = json.loads(manifest)
     if not isinstance(entries, dict) or not 1 <= len(entries) <= 128:
         raise ValueError("Invalid Dropbox package manifest")
@@ -62,7 +66,7 @@ def retrieve(pipeline, identity, digest, remote, limit, *, read=_read):
         raise ValueError("Dropbox package exceeds limits or overlaps a file")
     files = {}
     for name, entry in entries.items():
-        data = read(remote + name, entry["bytes"])
+        data = read(name, entry["bytes"])
         if len(data) != entry["bytes"] or _hash(data) != entry["sha256"]:
             raise ValueError(f"Dropbox file checksum or length mismatch: {name}")
         files[name] = data

@@ -11,11 +11,7 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from asc.control import list_plans
-from asc.enqueue import enqueue_record
-from asc.models.call import Call
 from biznet_common.control import DEFAULT_DATABASE
-from biznet_common.redis import RedisClient
 
 
 def control_db_path() -> Path:
@@ -28,12 +24,14 @@ def ledger_path() -> Path:
 
 
 def redis_client() -> RedisClient:
+    from biznet_common.redis import RedisClient
     host = os.environ.get("AUTOSCRIBE_REDIS_HOST", "127.0.0.1")
     port = int(os.environ.get("AUTOSCRIBE_REDIS_PORT", "6379"))
     return RedisClient(host, port)
 
 
 def ingest_stdin(*, prepare_only: bool = False, documents: bool = False) -> int:
+    from asc.enqueue import enqueue_record
     from asc.preprocess import prepare
     failed = False
     count = 0
@@ -78,11 +76,27 @@ def ingest_stdin(*, prepare_only: bool = False, documents: bool = False) -> int:
 
 
 def response_record(call_id: str) -> dict:
+    from asc.models.call import Call
     return Call.load(call_id,redis_client()).response_record()
 
 
 def main() -> int:
     args = sys.argv[1:]
+    if args[:2] in (['client', 'handoff'], ['client', 'handoff-status']) or args == ['handoff-worker']:
+        from asc import id_intake
+        try:
+            if args == ['handoff-worker']:
+                receipt = id_intake.drain(control_db_path(), ledger_path(), redis_client())
+            elif len(args) == 3:
+                operation = id_intake.receive if args[1] == 'handoff' else id_intake.status
+                receipt = operation(ledger_path(), args[2])
+            else:
+                raise ValueError('Exactly one dispatch ID is required')
+            print(json.dumps(receipt, separators=(',', ':')), flush=True)
+            return 0
+        except (ValueError, OSError) as exc:
+            print(f'asc handoff: {exc}', file=sys.stderr)
+            return 1
     if args and args[0] == "client":
         from asc.manual_client import command
         try:
@@ -108,11 +122,13 @@ def main() -> int:
         print(json.dumps({'schema':'autoscribe.plan-index.v1','plans':plan_index(control_db_path())},ensure_ascii=False))
         return 0
     if args == ["control", "plans"]:
+        from asc.control import list_plans
         for row in list_plans(control_db_path()):
             print(f"{row['label']}\t{row['id']}")
         return 0
     if args and args[0] in ('prepare-file', 'ingest-file'):
         import argparse
+        from asc.enqueue import enqueue_record
         from asc.preprocess import prepare
         parser = argparse.ArgumentParser(prog='asc '+args[0])
         parser.add_argument('file', help='Native document file, or - for a stream')
@@ -172,7 +188,7 @@ def main() -> int:
         return 0
     print(
         "usage: asc submission-id | asc prepare|ingest|enqueue (NDJSON stdin) | asc prepare-file|ingest-file FILE --submission-id UUID | asc job <submit|status|execute> <dispatch-id> <package-sha256> [dropbox-location|response-sha256] | asc control plans | asc enqueue | asc response <call-id>"
-        "",
+        " | asc client handoff|handoff-status DISPATCH_ID | asc handoff-worker",
         file=sys.stderr,
     )
     return 2

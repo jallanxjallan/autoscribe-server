@@ -208,8 +208,12 @@ def source_envelope(dispatch, files):
 
 def prepare_dropbox(dispatch, digest, location, path, control):
     from .dropbox_package import retrieve
+    return prepare_files(dispatch, retrieve('dispatch', dispatch, digest, location, 4_194_304), path, control)
+
+
+def prepare_files(dispatch, files, path, control):
     from .preprocess import prepare, canonical
-    envelope = source_envelope(dispatch, retrieve('dispatch', dispatch, digest, location, 4_194_304))
+    envelope = source_envelope(dispatch, files)
     record = prepare(envelope, work_dir=path,
                      require_plan=envelope['source']['kind'] == 'obsidian')
     if record.get('submission_id') != dispatch:
@@ -230,36 +234,44 @@ def prepare_dropbox(dispatch, digest, location, path, control):
     return line
 
 
-def submit(control, ledger, client, dispatch, digest, location):
+def submit(control, ledger, client, dispatch, digest, location, *, files=None):
     check(dispatch, digest)
     # Hold the existing job directory across verification and ledger acceptance.
     path = ROOT / dispatch
     state = read_job(ledger, dispatch, digest)
     if state['state'] != 'absent':
-        return resume(ledger, client, dispatch, digest, state)
+        return resume(ledger, client, dispatch, digest, state, launch_execution=files is None)
     path.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        return accept_dropbox(control, ledger, client, dispatch, digest, location, path)
+        if files is None:
+            return accept_dropbox(control, ledger, client, dispatch, digest, location, path)
+        return accept_source(control, ledger, client, dispatch, digest, path,
+                             lambda: prepare_files(dispatch, files, path, control), launch_execution=False)
     finally:
         os.close(fd)
 
 
-def resume(ledger, client, dispatch, digest, state):
+def resume(ledger, client, dispatch, digest, state, *, launch_execution=True):
     if state['state'] in ('completed', 'cleaned', 'applied') or (state['state']=='failed' and state['response_sha256'] is not None):
         return state
     verify_release(dispatch)
     if Call.load(state['call_id'],client).terminal:
         return complete_response(ledger, client, state)
-    return launch(ledger, dispatch, digest)
+    return launch(ledger, dispatch, digest) if launch_execution else state
 
 
 def accept_dropbox(control, ledger, client, dispatch, digest, location, path):
+    return accept_source(control, ledger, client, dispatch, digest, path,
+                         lambda: prepare_dropbox(dispatch, digest, location, path, control))
+
+
+def accept_source(control, ledger, client, dispatch, digest, path, prepare, *, launch_execution=True):
     state = read_job(ledger, dispatch, digest)
     if state['state'] != 'absent':
-        return resume(ledger, client, dispatch, digest, state)
-    record = json.loads(prepare_dropbox(dispatch, digest, location, path, control))
+        return resume(ledger, client, dispatch, digest, state, launch_execution=launch_execution)
+    record = json.loads(prepare())
     from .submission_intake import available
     with closing(connect(ledger)) as db:
         if available(db):
@@ -275,7 +287,7 @@ def accept_dropbox(control, ledger, client, dispatch, digest, location, path):
                     'failed' if result.failure else 'accepted', time.time(), result.failure, identity()))
     if result.failure:
         return complete_response(ledger, client, read_job(ledger, dispatch, digest))
-    return launch(ledger, dispatch, digest)
+    return launch(ledger, dispatch, digest) if launch_execution else read_job(ledger, dispatch, digest)
 
 
 def response_file(path, record):
