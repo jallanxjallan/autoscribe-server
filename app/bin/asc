@@ -83,6 +83,13 @@ def response_record(call_id: str) -> dict:
 
 def main() -> int:
     args = sys.argv[1:]
+    if args and args[0] == "worker-bridge":
+        from asc.worker_bridge import command
+        try:
+            return command(args[1:], ledger_path(), control_db_path(), redis_client())
+        except Exception:
+            print('asc worker-bridge: operation failed; inspect the durable Worker job', file=sys.stderr)
+            return 1
     if args and args[0] == "client":
         from asc.manual_client import command
         try:

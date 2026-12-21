@@ -1,0 +1,12 @@
+[Unit]
+Description=AutoScribe Worker notification intake
+
+[Service]
+Type=exec
+UMask=0077
+Environment=AUTOSCRIBE_WORKER_BRIDGE_ENABLED=0
+Environment=AUTOSCRIBE_WORKER_BRIDGE_CONFIG=/etc/autoscribe/worker-bridge.json
+LoadCredential=worker-ingress-replace-project:/etc/autoscribe/secrets/worker-ingress-replace-project
+ExecStart=%h/.local/bin/asc worker-bridge serve
+Restart=no
+NoNewPrivileges=yes

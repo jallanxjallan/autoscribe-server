@@ -63,7 +63,7 @@ def notify(ledger, dispatch):
     from .ids import validate_submission_id
     validate_submission_id(dispatch)
     with closing(connect(ledger)) as db:
-        row = db.execute('SELECT * FROM client_submissions WHERE dispatch_id=?', (dispatch,)).fetchone()
+        row = db.execute("SELECT * FROM client_submissions WHERE dispatch_id=? AND location NOT LIKE 'worker:%'", (dispatch,)).fetchone()
     if row is None:
         raise ValueError('Notification requires durable submission')
     if row['state'] in ('rejected', 'failed'):
@@ -93,12 +93,12 @@ def retry(ledger, dispatch):
         fcntl.flock(fd, fcntl.LOCK_EX)
         with closing(connect(ledger)) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT * FROM client_submissions WHERE dispatch_id=?', (dispatch,)).fetchone()
+            row = db.execute("SELECT * FROM client_submissions WHERE dispatch_id=? AND location NOT LIKE 'worker:%'", (dispatch,)).fetchone()
             if row is None or row['state'] != 'rejected':
                 raise ValueError('Explicit retry requires a rejected pre-acceptance submission')
             if db.execute('SELECT 1 FROM ssh_jobs WHERE dispatch_id=?', (dispatch,)).fetchone():
                 raise ValueError('An accepted job cannot be replayed through intake retry')
-            db.execute("UPDATE client_submissions SET state='submitted',error=NULL WHERE dispatch_id=?", (dispatch,))
+            db.execute("UPDATE client_submissions SET state='submitted',error=NULL WHERE dispatch_id=? AND location NOT LIKE 'worker:%'", (dispatch,))
     finally:
         os.close(fd)
     # A notification failure leaves the same durable submission recoverable via notify.
@@ -114,7 +114,7 @@ def intake(control, ledger, client, dispatch):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         with closing(connect(ledger)) as db:
-            row = db.execute('SELECT * FROM client_submissions WHERE dispatch_id=?', (dispatch,)).fetchone()
+            row = db.execute("SELECT * FROM client_submissions WHERE dispatch_id=? AND location NOT LIKE 'worker:%'", (dispatch,)).fetchone()
         if row is None:
             raise ValueError('Missing durable submission')
         if row['state'] in ('rejected', 'failed'):
@@ -129,7 +129,7 @@ def intake(control, ledger, client, dispatch):
             state = 'rejected' if job['state'] == 'absent' else 'failed'
             error = str(exc) or type(exc).__name__
         with closing(connect(ledger)) as db, db:
-            db.execute('UPDATE client_submissions SET state=?,error=? WHERE dispatch_id=?', (state, error, dispatch))
+            db.execute("UPDATE client_submissions SET state=?,error=? WHERE dispatch_id=? AND location NOT LIKE 'worker:%'", (state, error, dispatch))
         if state in ('rejected','failed'):
             from biznet_common.outcomes import record
             record('autoscribe-intake',dispatch,dict(state='failed',failed_stage='intake',error=error),
@@ -143,7 +143,7 @@ def rows(db):
     """Read-only merge of intake accounting and existing canonical job states."""
     result = {}
     if available(db):
-        for row in db.execute('SELECT * FROM client_submissions ORDER BY submitted_at,dispatch_id'):
+        for row in db.execute("SELECT * FROM client_submissions WHERE location NOT LIKE 'worker:%' ORDER BY submitted_at,dispatch_id"):
             metadata = json.loads(row['metadata'])
             result[row['dispatch_id']] = dict(metadata, result_id=row['dispatch_id'],
                 state=row['state'], error=row['error'], submitted_at=row['submitted_at'],server_id=dict(row).get('server_id'),

@@ -70,3 +70,16 @@ def execute(invocation: Invocation, client, registry: dict[str, Path], *, script
     state=current.steps[str(position)]
     current.with_step(position,StepExecution(invocation=state.invocation,request=state.request,result=result)).save(client)
     return result
+
+
+def run_plan(call: Call, client, registry: dict[str, Path]) -> Call:
+    """Run the accepted native Call to its existing typed terminal state."""
+    for step in call.plan.ordered_steps:
+        current = Call.load(call.identity, client)
+        result = execute(current.invocation(step.position), client, registry,
+                         script_timeout=float(os.environ.get('AUTOSCRIBE_EXTENSION_TIMEOUT_SECONDS', '30')),
+                         llm_timeout=float(os.environ.get('AUTOSCRIBE_LLM_TIMEOUT_SECONDS', '120')))
+        if result.error:
+            return Call.load(call.identity, client).evolve(
+                error=result.error.model_dump(), final_position=step.position).save(client)
+    return Call.load(call.identity, client).evolve(final_position=step.position).save(client)

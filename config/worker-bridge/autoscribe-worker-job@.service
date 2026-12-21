@@ -1,0 +1,13 @@
+[Unit]
+Description=Finite AutoScribe Worker execution %i
+
+[Service]
+Type=exec
+UMask=0077
+Environment=AUTOSCRIBE_WORKER_BRIDGE_ENABLED=0
+Environment=AUTOSCRIBE_WORKER_BRIDGE_CONFIG=/etc/autoscribe/worker-bridge.json
+EnvironmentFile=-/etc/autoscribe/credentials.env
+LoadCredential=worker-pipeline:/etc/autoscribe/secrets/worker-pipeline
+ExecStart=%h/.local/bin/asc worker-bridge execute %i
+Restart=no
+NoNewPrivileges=yes

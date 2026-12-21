@@ -12,7 +12,7 @@ import os
 from .settings import retention_seconds, release_identity
 
 from .control import materialize_plan, UnknownPlanError
-from .ids import validate_submission_id
+from .ids import call_identity, validate_submission_id
 from .ledger import connect, ensure_schema, record_call, record_response
 from biznet_common.redis import RedisClient
 from .models.call import Call, Source, Plan, ErrorInfo, RuntimeStore, MissingRecord, ConcurrentUpdate, digest
@@ -55,7 +55,7 @@ def validate_input_record(record: object) -> tuple[str, str | None]:
     identity=record['submission_id'].encode('utf-8')
     if record['record_id']!='inp_'+hashlib.sha256(identity).hexdigest()[:32]:
         raise EnqueueError('record_id does not identify submission')
-    expected_call='call_'+hashlib.sha1(identity).hexdigest()
+    expected_call=call_identity(record['submission_id'])
     expected_failure='failed_'+hashlib.sha256(identity).hexdigest()
     if record['call_id'] not in (expected_call,expected_failure):
         raise EnqueueError('call_id does not identify submission')
@@ -130,7 +130,8 @@ def register_failure(ledger_db: Path, client: RedisClient, call_id: str, error: 
     record_response(ledger_db,call_id,RuntimeStore.key(call_id))
 
 
-def enqueue_record(*, record: dict, control_db: Path, ledger_db: Path, client: RedisClient) -> EnqueueResult:
+def enqueue_record(*, record: dict, control_db: Path, ledger_db: Path, client: RedisClient,
+                   legacy_export: bool = True) -> EnqueueResult:
     record_id,plan_id=validate_input_record(record)
     call_id=record['call_id']
     fingerprint=hashlib.sha256(json.dumps(record,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -151,7 +152,7 @@ def enqueue_record(*, record: dict, control_db: Path, ledger_db: Path, client: R
     else:
         if previous.fingerprint!=fingerprint:raise EnqueueError('Call already belongs to different input')
         record_call(ledger_db,call_id,{'runtime':key})
-        if previous.error:record_response(ledger_db,call_id,key)
+        if previous.error and legacy_export:record_response(ledger_db,call_id,key)
         with closing(connect(ledger_db)) as db,db:db.execute('UPDATE enqueue_inputs SET queued=1 WHERE record_id=?',(record_id,))
         return EnqueueResult(record_id,call_id,False,key,previous.error.code if previous.error else None)
     error=ErrorInfo(code=record['failure']['code'],message=record['failure']['message'],stage='ingest') if record['status']=='failed' else None
@@ -175,6 +176,6 @@ def enqueue_record(*, record: dict, control_db: Path, ledger_db: Path, client: R
         if call.fingerprint!=fingerprint:raise EnqueueError('Concurrent intake collision')
         created=False
     record_call(ledger_db,call_id,{'runtime':key})
-    if call.error:record_response(ledger_db,call_id,key)
+    if call.error and legacy_export:record_response(ledger_db,call_id,key)
     with closing(connect(ledger_db)) as db,db:db.execute('UPDATE enqueue_inputs SET queued=1 WHERE record_id=?',(record_id,))
     return EnqueueResult(record_id,call_id,created,key,call.error.code if call.error else None)

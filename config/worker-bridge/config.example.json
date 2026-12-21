@@ -1,0 +1,12 @@
+{
+  "worker_origin": "https://replace-with-approved-worker.invalid",
+  "worker_credential": "worker-pipeline",
+  "spool": "/var/lib/autoscribe/incoming/worker-bridge",
+  "projects": {
+    "replace-project": {
+      "origins": ["replace-origin"],
+      "ingress_credential": "worker-ingress-replace-project",
+      "plans": {"replace-plan-slug": "pln_REPLACE"}
+    }
+  }
+}

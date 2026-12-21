@@ -18,7 +18,7 @@ from .enqueue import enqueue_record, register_failure, validate_input_record
 from .ids import validate_submission_id
 from .ledger import connect, ensure_schema, record_response, record_export
 from .models.call import Call, ErrorInfo, Receipt, RuntimeStore, MissingRecord
-from .worker import execute as execute_component, load_registry
+from .worker import load_registry, run_plan
 
 ROOT = Path(os.environ.get('AUTOSCRIBE_INTAKE_ROOT', '/var/lib/autoscribe/incoming'))
 if not ROOT.is_absolute():
@@ -232,6 +232,12 @@ def prepare_dropbox(dispatch, digest, location, path, control):
 
 def submit(control, ledger, client, dispatch, digest, location):
     check(dispatch, digest)
+    from .submission_intake import available
+    with closing(connect(ledger)) as db:
+        if available(db) and db.execute(
+            "SELECT 1 FROM client_submissions WHERE dispatch_id=? AND location LIKE 'worker:%'", (dispatch,)
+        ).fetchone():
+            raise ValueError('Worker job cannot enter legacy submission')
     # Hold the existing job directory across verification and ledger acceptance.
     path = ROOT / dispatch
     state = read_job(ledger, dispatch, digest)
@@ -340,17 +346,7 @@ def execute(ledger, client, dispatch, digest):
         registry_path=Path(os.environ['AUTOSCRIBE_EXTENSION_REGISTRY'])
         if not registry_path.is_absolute():raise ValueError('Pinned registry must be absolute')
         registry=load_registry(registry_path)
-        for step in call.plan.ordered_steps:
-            current=Call.load(call.identity,client)
-            result=execute_component(current.invocation(step.position),client,registry,
-                script_timeout=float(os.environ.get('AUTOSCRIBE_EXTENSION_TIMEOUT_SECONDS','30')),
-                llm_timeout=float(os.environ.get('AUTOSCRIBE_LLM_TIMEOUT_SECONDS','120')))
-            if result.error:
-                current=Call.load(call.identity,client)
-                current.evolve(error=result.error.model_dump(),final_position=step.position).save(client)
-                break
-        else:
-            Call.load(call.identity,client).evolve(final_position=step.position).save(client)
+        run_plan(call, client, registry)
     except Exception as exc:
         update(ledger,dispatch,'failed',error=str(exc),completed_at=time.time())
         register_failure(ledger,client,call.identity,ErrorInfo(code=type(exc).__name__,message=str(exc) or type(exc).__name__,stage='execution'))
