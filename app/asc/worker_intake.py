@@ -113,8 +113,8 @@ def claim_send(ledger, identifier):
                           (identifier, 'worker:' + identifier)).rowcount == 1
 
 
-def finish_send(ledger, identifier, success):
+def finish_send(ledger, identifier, outcome):
     with closing(connect(ledger)) as db, db:
         db.execute("""UPDATE client_submissions SET worker_send=?
             WHERE dispatch_id=? AND location=? AND worker_send='attempting'""",
-                   ('sent' if success else 'uncertain', identifier, 'worker:' + identifier))
+                   (outcome, identifier, 'worker:' + identifier))

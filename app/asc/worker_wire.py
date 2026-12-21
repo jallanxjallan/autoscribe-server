@@ -1,12 +1,13 @@
-"""Sealed Worker input and one-way return framing. No application retries."""
+"""Sealed Worker input and confirmed return framing. No application retries."""
 from __future__ import annotations
 
+from contextlib import closing
 from hashlib import sha256
-from http.client import HTTPSConnection, HTTPException
+from http.client import HTTPSConnection, HTTPException, HTTPResponse
 import json
 import os
+import io
 import re
-import select
 import ssl
 import time
 from urllib.parse import urlsplit
@@ -104,6 +105,50 @@ def remaining(deadline):
     return seconds
 
 
+class WorkerRejected(ProtocolError):
+    """A complete Worker error receipt carrying an explicit client rejection."""
+
+
+class DeadlineReader(io.RawIOBase):
+    def __init__(self, sock, deadline):
+        super().__init__()
+        self.sock = sock
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(remaining(self.deadline))
+        return self.sock.recv_into(buffer)
+
+    def makefile(self, mode):
+        require(mode == 'rb', 'invalid_http_reader')
+        return io.BufferedReader(self)
+
+
+def response_record(sock, deadline, method, status, limit):
+    # The owning connection outlives the HTTP response body, even if the
+    # server advertises Connection: close. HTTP framing determines EOF.
+    with HTTPResponse(DeadlineReader(sock, deadline), method=method) as response:
+        response.begin()
+        require(response.headers.get_content_type() == MIME
+                and response.getheader('Content-Encoding', 'identity').lower() == 'identity'
+                and (response.length is None or 0 <= response.length <= limit), 'invalid_worker_response')
+        data = bytearray()
+        while block := response.read1(min(65536, limit + 1 - len(data))):
+            data.extend(block)
+            require(len(data) <= limit, 'worker_response_too_large')
+        require(response.length in (None, 0), 'truncated_worker_response')
+        raw = bytes(data)
+        value = record(raw, limit)
+        if method == 'POST' and 400 <= response.status < 500 and value.get('type') == 'error':
+            require(isinstance(value.get('error'), str), 'invalid_worker_error')
+            raise WorkerRejected(f'worker_return_rejected_http_{response.status}')
+        require(response.status == status, 'unexpected_worker_status')
+        return raw, value
+
+
 class Worker:
     def __init__(self, origin, token):
         self.address = worker_url(origin)
@@ -118,59 +163,42 @@ class Worker:
         deadline = time.monotonic() + TIMEOUT
         path = f'/pipeline/jobs/{job}/input/{ordinal}'
         try:
-            with self.connect(deadline) as conn:
+            with closing(self.connect(deadline)) as conn:
                 conn.connect()
                 sock = conn.sock
                 sock.settimeout(remaining(deadline))
                 conn.request('GET', path, headers={'Authorization': 'Bearer ' + self.token,
                     'Accept': MIME, 'Accept-Encoding': 'identity', 'Connection': 'close'})
-                with conn.getresponse() as response:
-                    require(response.status == 200 and response.headers.get_content_type() == MIME
-                            and response.getheader('Content-Encoding', 'identity').lower() == 'identity'
-                            and (response.length is None or response.length <= LINE), 'worker_input_unavailable')
-                    data = bytearray()
-                    while True:
-                        sock.settimeout(remaining(deadline))
-                        block = response.read1(min(65536, LINE + 1 - len(data)))
-                        if not block:
-                            break
-                        data.extend(block)
-                        require(len(data) <= LINE, 'input_line_too_large')
-                    require(response.length in (None, 0), 'truncated_input')
-                    return bytes(data)
+                return response_record(sock, deadline, 'GET', 200, LINE)[0]
         except (OSError, HTTPException) as error:
             raise ProtocolError('worker_input_unavailable') from error
 
-    def send(self, job, path):
+    def send(self, job, path, expected_state):
         size = path.stat().st_size
         require(0 < size <= PIPELINE, 'invalid_return_size')
         deadline = time.monotonic() + TIMEOUT
-        # No request retries, response-header read, TLS shutdown handshake or
-        # background sender. A successful write denotes local TLS completion.
-        with path.open('rb') as body, self.connect(deadline) as conn:
+        with path.open('rb') as body, closing(self.connect(deadline)) as conn:
             conn.connect()
             sock = conn.sock
             conn.putrequest('POST', f'/pipeline/jobs/{job}/return')
             conn.putheader('Authorization', 'Bearer ' + self.token)
             conn.putheader('Content-Type', MIME)
+            conn.putheader('Accept', MIME)
+            conn.putheader('Accept-Encoding', 'identity')
             conn.putheader('Content-Length', str(size))
             conn.putheader('Connection', 'close')
             sock.settimeout(remaining(deadline))
             conn.endheaders()
             sent = 0
             while block := body.read(65536):
-                if select.select([sock], [], [], 0)[0] or sock.pending():
-                    sock.setblocking(False)
-                    try:
-                        reply = sock.recv(1024)
-                    except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError):
-                        pass
-                    else:
-                        require(False, 'worker_answered_before_send')
+                require(sent + len(block) <= size, 'return_size_changed')
                 sock.settimeout(remaining(deadline))
                 sock.sendall(block)
                 sent += len(block)
             require(sent == size, 'return_size_changed')
+            _, value = response_record(sock, deadline, 'POST', 202, 4096)
+            require(value == dict(type='pipeline_return', job_id=job, state=expected_state),
+                    'worker_return_receipt_mismatch')
 
 
 def checked_manifest(value, claim):

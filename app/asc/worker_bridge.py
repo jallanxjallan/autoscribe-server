@@ -20,7 +20,7 @@ from . import worker_intake as intake
 from .ids import call_identity, validate_submission_id
 from .settings import release_identity
 from .worker_batch import Batch, RETENTION, validate_plan, write_failure, write_result
-from .worker_wire import KEY, MIME, PLAN, ProtocolError, Worker, canonical, collect, digest, matches, notification, record, remaining, require, worker_url
+from .worker_wire import WorkerRejected, KEY, MIME, PLAN, ProtocolError, Worker, canonical, collect, digest, matches, notification, record, remaining, require, worker_url
 
 PATH = '/autoscribe/worker/v1/input-available'
 PORT = 8766
@@ -257,11 +257,14 @@ def execute(ledger, control, client, config, identifier, worker=None):
     if not intake.claim_send(ledger, identifier):
         return 1
     try:
-        worker.send(identifier, path)
-    except Exception:
-        intake.finish_send(ledger, identifier, False)
+        worker.send(identifier, path, 'ready' if state == 'worker-exported' else 'failed')
+    except WorkerRejected:
+        intake.finish_send(ledger, identifier, 'rejected')
         return 1
-    intake.finish_send(ledger, identifier, True)
+    except Exception:
+        intake.finish_send(ledger, identifier, 'uncertain')
+        return 1
+    intake.finish_send(ledger, identifier, 'confirmed')
     return int(state != 'worker-exported')
 
 

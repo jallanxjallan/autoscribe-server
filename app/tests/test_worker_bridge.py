@@ -64,7 +64,7 @@ class Edge:
             raise ProtocolError('worker_input_unavailable')
         return data[:-1] if ordinal == self.cut_input else data
 
-    def send(self, job, path):
+    def send(self, job, path, expected_state):
         self.sends += 1
         self.return_bytes = path.read_bytes()
         if self.cut_return:
@@ -73,9 +73,10 @@ class Edge:
             data = self.return_bytes.splitlines(keepends=True)[0]
             self.request('pipeline','POST',f'/pipeline/jobs/{job}/return',data)
             raise OSError('isolated local send interruption')
-        code, _ = self.request('pipeline','POST',f'/pipeline/jobs/{job}/return',self.return_bytes)
+        code, received = self.request('pipeline','POST',f'/pipeline/jobs/{job}/return',self.return_bytes)
         if code != 202:
             raise AssertionError(f'Worker rejected fixture return: {code}')
+        assert record(received) == dict(type='pipeline_return', job_id=job, state=expected_state)
 
 
 def prepare_fixture(envelope, **_):
@@ -193,7 +194,7 @@ class BridgeCase(unittest.TestCase):
                 self.assertEqual(self.execute(job),0)
                 native=bridge.trace(self.ledger,self.redis,job)
                 self.assertEqual(len(native['children']),count)
-                self.assertEqual(native['local_return'],'sent')
+                self.assertEqual(native['local_return'],'confirmed')
                 self.assertEqual(self.execution_count-before,count*3)
                 for child in native['children']:
                     call=Call.load(child['call_id'],self.redis)
