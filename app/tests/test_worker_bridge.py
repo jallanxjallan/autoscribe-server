@@ -38,6 +38,7 @@ class Edge:
         self.sends = 0
         self.cut_input = None
         self.cut_return = False
+        self.drop_receipt = False
 
     def stop(self):
         if self.process.stdin:
@@ -77,6 +78,8 @@ class Edge:
         if code != 202:
             raise AssertionError(f'Worker rejected fixture return: {code}')
         assert record(received) == dict(type='pipeline_return', job_id=job, state=expected_state)
+        if self.drop_receipt:
+            raise OSError('synthetic lost receipt after Worker acceptance')
 
 
 def prepare_fixture(envelope, **_):
@@ -317,3 +320,16 @@ class BridgeCase(unittest.TestCase):
         status, _ = bridge.accepted(self.ledger, self.config, raw * 2, receipt['authorization'])
         self.assertEqual(status, 400)
         self.assertEqual(bridge.trace(self.ledger, self.redis, job)['state'], 'unknown')
+
+    def test_lost_receipt_after_worker_acceptance_is_never_resent(self):
+        job, _, _ = self.dispatch(1)
+        self.assertEqual(self.accepted()[0], 202)
+        self.edge.drop_receipt = True
+        self.assertEqual(self.execute(job), 1)
+        result = bridge.trace(self.ledger, self.redis, job)
+        self.assertEqual(result['state'], 'worker-exported')
+        self.assertEqual(result['local_return'], 'uncertain')
+        self.assertEqual(result['runtime_evidence'], 'available')
+        self.assertTrue(result['redis_retention_verified'])
+        self.assertEqual(self.execute(job), 0)
+        self.assertEqual(self.edge.sends, 1)
