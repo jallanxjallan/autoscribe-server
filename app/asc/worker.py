@@ -51,7 +51,10 @@ def execute(invocation: Invocation, client, registry: dict[str, Path], *, script
         executable=registry.get(invocation.context.component)
         if executable is None:raise InvalidRecord('Unregistered component')
         timeout = llm_timeout if invocation.context.engine_kind == 'llm' else script_timeout
-        result=run_extension(executable,invocation,timeout)
+        component_invocation = invocation
+        if invocation.context.engine_kind == 'script' and invocation.context.component == 'append-response':
+            component_invocation = invocation.model_copy(update={'original_prompt': call.source.original_text})
+        result=run_extension(executable,component_invocation,timeout)
         if invocation.context.engine_kind=='rag' and result.status=='completed':
             try:retrieval=RetrievalResult.model_validate(result.data)
             except ValueError as exc:raise InvalidRecord('Malformed canonical retrieval result') from exc

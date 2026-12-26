@@ -246,9 +246,11 @@ def extend_runtime():
     parser=argparse.ArgumentParser(description='Extend an accepted immutable runtime without rebuilding unchanged dependencies')
     parser.add_argument('--extend-runtime',type=Path,required=True)
     parser.add_argument('--destination',type=Path,required=True)
+    parser.add_argument('--install-root',type=Path,help='Qualified release parent for an offline build')
     parser.add_argument('--extensions-archive',type=Path,required=True)
     parser.add_argument('--autoscribe-archive',type=Path)
     parser.add_argument('--application-update', action='store_true', help='Overlay reconciled application source; retain native binaries and Common')
+    parser.add_argument('--production-common', type=Path, help='Preserve the production worker’s existing bundled Common')
     parser.add_argument('--extensions-commit',required=True)
     parser.add_argument('--autoscribe-commit',required=True)
     args=parser.parse_args()
@@ -267,11 +269,22 @@ def extend_runtime():
         raise ValueError('Use a new absolute destination in an existing parent')
     output.mkdir()
     revisions=dict(prior['revisions'],autoscribe=args.autoscribe_commit,extensions=args.extensions_commit)
-    if args.application_update:
+    production = prior.get('production_worker')
+    if args.production_common is not None:
+        common = args.production_common.resolve(strict=True)
+        production = dict(common_files={str(p.relative_to(common)): sha(p)
+                                       for p in sorted(common.glob('*.py'))})
+        if not production['common_files'] or (common / '__init__.py').is_symlink():
+            raise ValueError('Production Common package required')
+    if args.application_update and production is None:
         with sqlite3.connect('file:/var/lib/autoscribe/control.sqlite?mode=ro',uri=True) as db:
             revisions['control']=dict(db.execute('SELECT key,value FROM control_meta'))['source_commit']
-    release_id='qualified-'+revisions['autoscribe'][:12]+'-'+hashlib.sha256(json.dumps(revisions,sort_keys=True,separators=(',',':')).encode()).hexdigest()[:20]
-    installed=previous.parent/release_id
+    identity = revisions if production is None else dict(revisions=revisions, production_common=production['common_files'])
+    release_id='qualified-'+revisions['autoscribe'][:12]+'-'+hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()[:20]
+    install_root = args.install_root or previous.parent
+    if not install_root.is_absolute():
+        raise ValueError('Use an absolute qualified install root')
+    installed=install_root/release_id
     engine=output/release_id
     shutil.copytree(previous,engine)
     (engine/'manifest.json').unlink()
@@ -282,6 +295,20 @@ def extend_runtime():
             for name in ('asc','bin','daemon','tests'):
                 shutil.rmtree(engine/'app'/name)
                 shutil.copytree(source/'app'/name,engine/'app'/name)
+    if production is not None:
+        production_app = engine / 'production/app'
+        if args.application_update or not production_app.is_dir():
+            common_root = production_app / 'biznet_common'
+            if args.production_common is not None:
+                common_root.mkdir(parents=True, exist_ok=True)
+                for name, digest in production['common_files'].items():
+                    shutil.copy2(common / name, common_root / name)
+                    if sha(common_root / name) != digest:
+                        raise ValueError('Production Common changed during packaging: ' + name)
+            for name in ('asc', 'bin'):
+                if (production_app / name).exists():
+                    shutil.rmtree(production_app / name)
+                shutil.copytree(engine / 'app' / name, production_app / name)
     with tempfile.TemporaryDirectory(prefix='extensions-package-') as temp:
         extensions=Path(temp)
         with tarfile.open(args.extensions_archive) as archive:archive.extractall(extensions,filter='data')
@@ -308,11 +335,14 @@ def extend_runtime():
     archive_tree(engine,output/(release_id+'.tar'))
     manifest=dict(prior,schema='autoscribe.qualified-release.v1',release_id=release_id,revisions=revisions,
         installed_engine=str(installed),selected_environment=selection,resource_files=resources,
-        reused_runtime=dict(path=str(previous),manifest_sha256=sha(previous/'manifest.json'),
+        reused_runtime=dict(path=str(install_root/previous.name),manifest_sha256=sha(previous/'manifest.json'),
                             unchanged=([] if args.application_update else ['app'])+['native binaries','Common','clients','Control','Templates']),
-        source_provenance={name:dict(prior['source_provenance'].get(name,{}),commit=revisions[name],archive_sha256=sha(output/(name+'-source.tar'))) for name in (('autoscribe','extensions') if args.autoscribe_archive is not None else ('extensions',))},
+        source_provenance={name:dict(prior['source_provenance'].get(name,{}),commit=revisions[name],repository='https://github.com/jallanxjallan/'+('autoscribe-server' if name=='autoscribe' else name),archive_sha256=sha(output/(name+'-source.tar'))) for name in (('autoscribe','extensions') if args.autoscribe_archive is not None else ('extensions',))},
         runtime_configuration=dict(file='/etc/autoscribe/services.toml',ledger_parameter='paths.ledger_db'),
         status='prepared; reconciled application update' if args.application_update else 'prepared; runtime extension only; existing accepted payload reused')
+    if production is not None:
+        manifest['production_worker'] = dict(production, executable=str(installed/'production/app/bin/asc'),
+                                            source_commit=revisions['autoscribe'])
     manifest['capability_bindings']=dict(prior['capability_bindings'],autoscribe=str(installed),extensions=selection['EXTENSIONS_ROOT'])
     manifest['capability_bindings']['control']=dict(prior['capability_bindings']['control'],source_commit=revisions['control'])
     manifest['files']={str(p.relative_to(output)):sha(p) for p in output.rglob('*') if p.is_file()}

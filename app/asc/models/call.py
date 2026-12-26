@@ -199,6 +199,7 @@ class Invocation(Model):
     protocol: Literal['asc.component.v1'] = 'asc.component.v1'
     context: ComponentContext
     input: StepInput
+    original_prompt: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def result(self, **values) -> StepResult:
         c=self.context
