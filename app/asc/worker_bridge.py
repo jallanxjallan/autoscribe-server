@@ -65,7 +65,7 @@ class Configuration:
 
     def plan(self, notice, slug):
         identifier = notice['plan_id']
-        require(slug == notice['plan'] and matches(PLAN, slug) and matches(r'pln_[A-Za-z0-9_-]{1,156}', identifier), 'worker_plan_not_authorized')
+        require(slug == identifier and matches(PLAN, identifier), 'worker_plan_not_authorized')
         return identifier
 
     def worker(self):

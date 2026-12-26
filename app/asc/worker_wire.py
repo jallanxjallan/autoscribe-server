@@ -71,13 +71,13 @@ def record(raw, limit=LINE):
 
 
 def notification(value):
-    require(set(value) == {'type', 'job_id', 'owner_id', 'plan', 'plan_id', 'origin_id', 'source_commit_sha', 'package_sha256'}
+    require(set(value) == {'type', 'job_id', 'owner_id', 'plan_id', 'origin_id', 'source_commit_sha', 'package_sha256'}
             and value['type'] == 'input_available', 'invalid_notification')
     try:
         validate_worker_job_id(value['job_id'])
     except ValueError:
         raise ProtocolError('invalid_job_id') from None
-    require(matches(r'pln_[A-Z0-9]{16}', value['plan_id']) and matches(PLAN, value['plan'])
+    require(matches(PLAN, value['plan_id'])
             and matches(KEY, value['owner_id']) and matches(KEY, value['origin_id'])
             and matches(COMMIT, value['source_commit_sha']) and matches(SHA, value['package_sha256']),
             'invalid_notification')
@@ -211,7 +211,7 @@ def checked_manifest(value, claim):
     manifest = value['manifest']
     require(isinstance(manifest, dict) and set(manifest) == {'source_commit_sha', 'plan', 'submission_key', 'files'}
             and all(manifest[k] == claim[k] for k in ('source_commit_sha',))
-            and manifest['plan'] == claim['plan']
+            and manifest['plan'] == claim['plan_id']
             and matches(PLAN, manifest['plan']) and matches(SHA, manifest['submission_key']),
             'invalid_manifest')
     return manifest

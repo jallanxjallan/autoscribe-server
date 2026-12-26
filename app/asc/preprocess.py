@@ -183,7 +183,7 @@ def prepare(envelope: object, *, work_dir: Path | None = None, require_plan: boo
                 if not isinstance(parsed['failure'],dict) or not all(
                     isinstance(parsed['failure'].get(k),str) and parsed['failure'][k] for k in ('code','message')):
                     raise ValueError('Invalid interpretation failure')
-            elif not isinstance(parsed.get('plan'),str) or not re.fullmatch(r'pln_[A-Za-z0-9_-]{1,156}',parsed['plan']):
+            elif not isinstance(parsed.get('plan'),str) or not re.fullmatch(r'(?:pln_[A-Za-z0-9_-]{1,156}|[a-z][a-z0-9]*(?:-[a-z0-9]+)*)',parsed['plan']):
                 raise ValueError('Missing prepared plan')
         except (ValueError, TypeError, AttributeError) as exc:
             return failure('serialization', str(exc))
