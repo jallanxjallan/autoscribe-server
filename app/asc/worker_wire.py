@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from .ids import validate_worker_job_id
 
 MIME = 'application/x-ndjson'
+USER_AGENT = 'AutoScribe-Python-Pipeline/1'
 LINE = 8 * 1024 * 1024
 TRANSFER = 64 * 1024 * 1024
 PIPELINE = TRANSFER + LINE
@@ -168,7 +169,7 @@ class Worker:
                 conn.connect()
                 sock = conn.sock
                 sock.settimeout(remaining(deadline))
-                conn.request('GET', path, headers={'Authorization': 'Bearer ' + self.token,
+                conn.request('GET', path, headers={'Authorization': 'Bearer ' + self.token, 'User-Agent': USER_AGENT,
                     'Accept': MIME, 'Accept-Encoding': 'identity', 'Connection': 'close'})
                 return response_record(sock, deadline, 'GET', 200, LINE)[0]
         except (OSError, HTTPException) as error:
@@ -182,6 +183,7 @@ class Worker:
             conn.connect()
             sock = conn.sock
             conn.putrequest('POST', f'/pipeline/jobs/{job}/return')
+            conn.putheader('User-Agent', USER_AGENT)
             conn.putheader('Authorization', 'Bearer ' + self.token)
             conn.putheader('Content-Type', MIME)
             conn.putheader('Accept', MIME)
