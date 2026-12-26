@@ -143,7 +143,6 @@ def write_result(folder: Path, notice, manifest, batch, paths):
     response.update(response_id=response_id, files=files)
     response['response_sha256'] = digest(canonical(response))
     identity = {key: response[key] for key in ('job_id', 'response_id', 'response_sha256')}
-    identity['origin_id'] = notice['origin_id']
     outer = dict(type='pipeline_result', job_id=batch.job, origin_id=notice['origin_id'],
                  runtime_redis_id=batch.identity, manifest=response)
     begin_normal = dict(identity, type='manifest', manifest=response)
