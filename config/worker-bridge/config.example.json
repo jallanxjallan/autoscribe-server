@@ -1,0 +1,6 @@
+{
+  "worker_origin": "https://replace-with-approved-worker.invalid",
+  "worker_credential": "worker-pipeline",
+  "ingress_credential": "worker-ingress",
+  "spool": "/var/lib/autoscribe/incoming/worker-bridge"
+}
