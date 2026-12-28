@@ -200,7 +200,7 @@ def main():
              '--db', config / 'control.sqlite'], env=dict(os.environ, VAULT_GIT_ADAPTER=str(adapter)))
         script_dependencies = validate_catalogue_scripts(config / 'control.sqlite', registry, installed, engine)
         (config / 'manifest.json').write_text(json.dumps({'source_commit': revisions['control'],
-            'plan_id': 'pln_K9X7H2M4R6Q8V3TN', 'control_sha256': sha(config / 'control.sqlite'),
+            'plan_id': 'book-mechanical-proofreading', 'control_sha256': sha(config / 'control.sqlite'),
             'activation': 'not installed; independently versioned configuration'}, indent=2)+'\n')
         for name in ('extensions', 'templates'):
             # Independent dependency archives; never retarget publication current links.

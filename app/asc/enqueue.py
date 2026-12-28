@@ -94,7 +94,7 @@ def validate_input_record(record: object) -> tuple[str, str | None]:
             raise EnqueueError('Invalid structured failure')
     else:
         if record['call_id'].startswith('failed_') or 'failure' in record: raise EnqueueError('Failure cannot be ready')
-        if not isinstance(record.get('plan'),str) or not re.fullmatch(r'(?:pln_[A-Za-z0-9_-]{1,156}|[a-z][a-z0-9]*(?:-[a-z0-9]+)*)',record['plan']):
+        if not isinstance(record.get('plan'),str) or not re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*',record['plan']):
             raise EnqueueError('Invalid first-class plan')
         if record.get('source_format')!='markdown': raise EnqueueError('Unsupported prepared content policy')
         if not content: raise EnqueueError('Empty ready content')

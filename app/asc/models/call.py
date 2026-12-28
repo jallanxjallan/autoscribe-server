@@ -145,8 +145,11 @@ class Step(Model):
         return {'llm':self.model,'script':self.script,'rag':self.rag_profile}[self.engine_kind]
 
 
+PLAN_PATTERN = r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$'
+
+
 class Plan(Model):
-    id: str
+    id: str = Field(pattern=PLAN_PATTERN)
     label: str
     description: str
     scope: str | None = None
@@ -176,7 +179,7 @@ class StepInput(Model):
 
 class ComponentContext(Model):
     call_id: str = Field(pattern=IDENTITY_PATTERN)
-    plan_id: str
+    plan_id: str = Field(pattern=PLAN_PATTERN)
     plan_revision: str
     plan_snapshot_sha256: str
     step_id: str
@@ -341,7 +344,7 @@ class Call(Model):
     record_id: str
     release_id: str = Field(min_length=1)
     fingerprint: str
-    requested_plan_id: str | None
+    requested_plan_id: str | None = Field(pattern=PLAN_PATTERN)
     source: Source
     plan: Plan | None
     baggage: dict[str, JsonValue]

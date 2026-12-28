@@ -71,13 +71,13 @@ def record(raw, limit=LINE):
 
 
 def notification(value):
-    require(set(value) == {'type', 'job_id', 'owner_id', 'plan_id', 'origin_id', 'source_commit_sha', 'package_sha256'}
+    require(set(value) == {'type', 'job_id', 'owner_id', 'plan_id', 'control_revision', 'origin_id', 'source_commit_sha', 'package_sha256'}
             and value['type'] == 'input_available', 'invalid_notification')
     try:
         validate_worker_job_id(value['job_id'])
     except ValueError:
         raise ProtocolError('invalid_job_id') from None
-    require(matches(PLAN, value['plan_id'])
+    require(matches(PLAN, value['plan_id']) and matches(COMMIT, value['control_revision'])
             and matches(KEY, value['owner_id']) and matches(KEY, value['origin_id'])
             and matches(COMMIT, value['source_commit_sha']) and matches(SHA, value['package_sha256']),
             'invalid_notification')

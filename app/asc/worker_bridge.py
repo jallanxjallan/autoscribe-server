@@ -213,7 +213,7 @@ def execute(ledger, control, client, config, identifier, worker=None):
         folder.mkdir(mode=0o700)
         sync_directory(config.spool)
         manifest, plan_id = collect(worker, notice, folder, lambda slug: config.plan(notice, slug), observed)
-        validate_plan(control, plan_id)
+        validate_plan(control, plan_id, notice['control_revision'])
         allocating = True
         batch = Batch.allocate(ledger, client, notice, manifest)
         code = 'execution_failed'

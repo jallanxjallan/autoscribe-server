@@ -119,8 +119,8 @@ class Batch:
         require(state == 1, 'worker_retention_unverified')
 
 
-def validate_plan(control, plan_id):
-    materialize_plan(control, plan_id)
+def validate_plan(control, plan_id, revision):
+    require(materialize_plan(control, plan_id).revision == revision, 'worker_plan_not_authorized')
 
 
 def payload_identity(notice, plan):

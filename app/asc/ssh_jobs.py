@@ -185,8 +185,8 @@ def source_envelope(dispatch, files):
             raise ValueError(f'Dropbox dispatch claim mismatch: original.md.frontmatter expected=nonempty actual={expected_front!r}')
         if expected_front != actual_front:
             raise ValueError(f'Dropbox dispatch claim mismatch: resolved.md.frontmatter expected={expected_front!r} (original.md) actual={actual_front!r}')
-        if not isinstance(meta['plan'], str) or not re.fullmatch(r'pln_[A-Za-z0-9]+', meta['plan']):
-            raise ValueError(f'Dropbox dispatch claim mismatch: dispatch.json.plan expected=pln_[A-Za-z0-9]+ actual={meta["plan"]!r}')
+        if not isinstance(meta['plan'], str) or not re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*', meta['plan']):
+            raise ValueError(f'Dropbox dispatch claim mismatch: dispatch.json.plan expected=[a-z][a-z0-9]*(?:-[a-z0-9]+)* actual={meta["plan"]!r}')
         source['path'] = client['source_path'] = path
         envelope['routing'] = {'plan_id':meta['plan']}
     operation = meta['output_operation']

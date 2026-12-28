@@ -53,7 +53,7 @@ def validate_manifest(dispatch, metadata, original, resolved):
     for name in ('revision','source','vault_id','original_sha256','processing_sha256'):
         if not re.fullmatch(r'[a-f0-9]{64}', metadata[name]):
             raise ValueError('Invalid manifest '+name)
-    if (not re.fullmatch(r'pln_[A-Za-z0-9]+', metadata['plan'])
+    if (not re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*', metadata['plan'])
             or not isinstance(metadata['slug'], str) or not metadata['slug']
             or not isinstance(metadata['note_type'], str)):
         raise ValueError('Invalid manual plan/source identity')

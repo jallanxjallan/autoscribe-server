@@ -146,9 +146,9 @@ def plan_metadata(record: dict, revision: str = '') -> dict:
     title = record['title']
     if not isinstance(title, str) or not title.strip() or any(ord(c) < 32 for c in title):
         raise ControlError('Invalid plan display name')
-    key = record.get('name_key', name_key(title))
-    if not isinstance(key, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', key):
-        raise ControlError('name_key must be lowercase and hyphenated')
+    key = record['identity']
+    if not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*', key) or record.get('name_key', key) != key:
+        raise ControlError('Plan identity must be its immutable canonical slug')
     lists = {}
     for field in ('tags', 'aliases'):
         values = record.get(field, [])
