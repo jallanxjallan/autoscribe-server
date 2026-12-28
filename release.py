@@ -36,8 +36,10 @@ def launcher(installed, selection, revisions):
             '    require(hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest, path)\n'
             f'os.environ.update({selection!r})\n'
             'import runpy\n'
-            'configured = runpy.run_path(str(root / "app/asc/settings.py"))["ledger_path"]()\n'
-            'os.environ["AUTOSCRIBE_LEDGER_DB"] = str(configured)\n'
+            'sys.path.insert(0, str(root / "app"))\n'
+            'if sys.argv[1:2] != ["control"]:\n'
+            '    configured = runpy.run_path(str(root / "app/asc/settings.py"))["ledger_path"]()\n'
+            '    os.environ["AUTOSCRIBE_LEDGER_DB"] = str(configured)\n'
             f'os.execv(sys.executable, [sys.executable, "-I", "-B", {str(installed / "app/bin/asc")!r}, *sys.argv[1:]])\n')
 
 
