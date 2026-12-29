@@ -5,22 +5,23 @@ import sqlite3
 import time
 
 from .ledger import connect
-from .submission_intake import initialize as initialize_intake
 from .worker_wire import canonical, require
 
 COLUMNS = {
     'worker_call_id': 'TEXT',
     'worker_deadline': 'INTEGER',
     'worker_send': "TEXT",
-    'worker_retained': 'INTEGER',
     'worker_plan': 'TEXT',
 }
 
 
 def initialize(ledger):
-    initialize_intake(ledger)
     with closing(connect(ledger)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        db.execute('''CREATE TABLE IF NOT EXISTS client_submissions (
+            dispatch_id TEXT PRIMARY KEY, package_sha256 TEXT NOT NULL, location TEXT NOT NULL,
+            metadata TEXT NOT NULL, submitted_at REAL NOT NULL, state TEXT NOT NULL,
+            error TEXT, server_id TEXT)''')
         present = {row[1] for row in db.execute('PRAGMA table_info(client_submissions)')}
         for key, sql_type in COLUMNS.items():
             if key not in present:
@@ -40,8 +41,6 @@ def claim(ledger, notice, binding):
             # Configuration/credentials can rotate, but the first claim and
             # its execution binding cannot be updated by a duplicate POST.
             return 'duplicate' if incoming.get('notice') == notice else 'conflict'
-        if db.execute('SELECT 1 FROM ssh_jobs WHERE dispatch_id=?', (identifier,)).fetchone():
-            return 'conflict'
         db.execute('''INSERT INTO client_submissions
             (dispatch_id,package_sha256,location,metadata,submitted_at,state,worker_send)
             VALUES (?,?,?,?,?,'worker-claimed','none')''',
@@ -97,12 +96,6 @@ def finish(ledger, identifier, result, deadline, error, *, interrupted=False):
             AND worker_deadline IS NULL''', (result, deadline, error, identifier, 'worker:' + identifier,
                                               interrupted)).rowcount
         require(changed == 1, 'worker_finish_conflict')
-
-
-def retained(ledger, identifier):
-    with closing(connect(ledger)) as db, db:
-        db.execute("UPDATE client_submissions SET worker_retained=1 WHERE dispatch_id=? AND location=?",
-                   (identifier, 'worker:' + identifier))
 
 
 def claim_send(ledger, identifier):

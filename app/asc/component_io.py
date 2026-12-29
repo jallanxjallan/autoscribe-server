@@ -77,9 +77,12 @@ def run_raw(executable, data, timeout, *, model=False):
     if model:
         if 'OPENAI_API_KEY' in os.environ:
             env['OPENAI_API_KEY'] = os.environ['OPENAI_API_KEY']
-        env['PYTHONPATH'] = str(Path(biznet_common.__file__).resolve().parents[1])
     payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, allow_nan=False)
-    result = subprocess.run([str(executable)], input=payload.encode(), stdout=subprocess.PIPE,
+    launcher = Path(__file__).with_name('component_sandbox.py').resolve(strict=True)
+    common = Path(biznet_common.__file__).resolve().parent
+    command = [sys.executable, '-IB', str(launcher), str(executable), 'model' if model else 'script', str(common)]
+    result = subprocess.run(command, cwd='/', close_fds=True,
+                            input=payload.encode(), stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, env=env, timeout=timeout + (5 if model else 0))
     if result.returncode or len(result.stdout) > 4194304:
         raise InvalidRecord('Component execution failed')

@@ -1,189 +1,39 @@
 #!/usr/bin/env python3
-from __future__ import annotations
-
+"""AutoScribe execution server entry point."""
+import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
-os.environ.setdefault('RCLONE_CONFIG', '/etc/autoscribe/rclone.conf')
-APP_ROOT = Path(__file__).resolve().parents[1]
-if str(APP_ROOT) not in sys.path:
-    sys.path.insert(0, str(APP_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc.control import list_plans
-from asc.enqueue import enqueue_record
-from asc.models.call import Call
-from biznet_common.control import DEFAULT_DATABASE
-from biznet_common.redis import RedisClient
+from asc.ids import validate_worker_job_id
+from asc.retention import FORENSIC_TTL, retain
+from asc.settings import ledger_path
+from asc.worker_bridge import command
+from asc.worker_snapshot import plan_key, redis_client
+from asc.worker_wire import ProtocolError
 
-
-def control_db_path() -> Path:
-    return Path(os.environ.get("AUTOSCRIBE_CONTROL_DB", str(DEFAULT_DATABASE)))
-
-
-def ledger_path() -> Path:
-    from asc.settings import ledger_path as configured_ledger
-    return configured_ledger()
-
-
-def redis_client() -> RedisClient:
-    host = os.environ.get("AUTOSCRIBE_REDIS_HOST", "127.0.0.1")
-    port = int(os.environ.get("AUTOSCRIBE_REDIS_PORT", "6379"))
-    return RedisClient(host, port)
-
-
-def ingest_stdin(*, prepare_only: bool = False, documents: bool = False) -> int:
-    from asc.preprocess import prepare
-    failed = False
-    count = 0
-    for line_number, raw in enumerate(sys.stdin, start=1):
-        if not raw.strip():
-            continue
-        count += 1
-        record = None
-        try:
-            if len(raw.encode('utf-8')) >= (2097152 if documents else 4194304):
-                raise ValueError('NDJSON record exceeds transport limit')
-            record = json.loads(raw)
-            if documents:
-                record = prepare(record)
-            if documents and record.get('status')=='failed' and 'call_id' not in record:
-                print(json.dumps(record, ensure_ascii=True, separators=(',', ':')))
-                failed = True
-                continue
-            if prepare_only:
-                print(json.dumps(record, ensure_ascii=False, separators=(',', ':')))
-                failed = failed or record.get('status') == 'failed'
-                continue
-            result = enqueue_record(record=record, control_db=control_db_path(),
-                                    ledger_db=ledger_path(), client=redis_client())
-            receipt = {'schema': 'autoscribe.enqueue-result.v1', 'record_id': result.record_id,
-                       'call_id': result.call_id, 'created': result.created}
-            if result.failure:
-                receipt.update(status='failed', failure=result.failure)
-            print(json.dumps(receipt, sort_keys=True, separators=(',', ':')))
-            failed = failed or bool(result.failure)
-        except Exception as exc:
-            failed = True
-            diagnostic={'schema':'autoscribe.ingest-error.v1','line':line_number,'failure':str(exc)}
-            if isinstance(record,dict) and 'submission_id' in record:
-                diagnostic['submission_id']=record['submission_id']
-            print(json.dumps(diagnostic,ensure_ascii=False),flush=True)
-            print(f'asc: line {line_number}: {exc}', file=sys.stderr)
-    if not count:
-        print('asc: no input records', file=sys.stderr)
-        return 1
-    return int(failed)
-
-
-def response_record(call_id: str) -> dict:
-    return Call.load(call_id,redis_client()).response_record()
-
-
-def main() -> int:
-    args = sys.argv[1:]
-    if args and args[0] == "worker-bridge":
-        from asc.worker_bridge import command
-        try:
-            return command(args[1:], ledger_path(), None, redis_client())
-        except Exception:
-            print('asc worker-bridge: operation failed; inspect the durable Worker job', file=sys.stderr)
-            return 1
-    if args and args[0] == "client":
-        from asc.manual_client import command
-        try:
-            print(json.dumps(command(args[1:], control_db_path(), ledger_path(), redis_client()), ensure_ascii=False, separators=(",", ":")))
-            return 0
-        except Exception as exc:
-            print(f"asc client: {exc}", file=sys.stderr)
-            return 1
-    if args and args[0] == "job":
-        from asc.ssh_jobs import command
-        try:
-            print(json.dumps(command(args[1:], control_db_path(), ledger_path(), redis_client()), sort_keys=True, separators=(",", ":")))
-            return 0
-        except Exception as exc:
-            print(f"asc job: {exc}", file=sys.stderr)
-            return 1
-    if args == ['submission-id']:
-        from asc.ids import new_submission_id
-        print(new_submission_id())
-        return 0
-    if args == ["control", "plan-index"]:
-        from asc.control import plan_index
-        print(json.dumps({'schema':'autoscribe.plan-index.v1','plans':plan_index(control_db_path())},ensure_ascii=False))
-        return 0
-    if args == ["control", "plans"]:
-        for row in list_plans(control_db_path()):
-            print(f"{row['label']}\t{row['id']}")
-        return 0
-    if args and args[0] in ('prepare-file', 'ingest-file'):
-        import argparse
-        from asc.preprocess import prepare
-        parser = argparse.ArgumentParser(prog='asc '+args[0])
-        parser.add_argument('file', help='Native document file, or - for a stream')
-        parser.add_argument('--submission-id', required=True)
-        parser.add_argument('--format')
-        parser.add_argument('--source-path')
-        parser.add_argument('--original-filename')
-        options = parser.parse_args(args[1:])
-        try:
-            source = {}
-            if options.source_path is not None:
-                source['path'] = options.source_path
-            filename = options.original_filename
-            if filename is None and options.file != '-':
-                filename = Path(options.file).name
-            if filename is not None:
-                source['original_filename'] = filename
-            source_format = options.format or ('markdown' if options.file == '-' else
-                {'.md':'markdown','.markdown':'markdown','.html':'html','.htm':'html','.docx':'docx'}.get(Path(options.file).suffix.lower(),'unknown'))
-            envelope = {'schema':'autoscribe.document.v1', 'source_format':source_format,
-                        'source':source,
-                        'submission_id':options.submission_id}
-            try:
-                if options.file == '-':
-                    data = sys.stdin.buffer.read(1048577)
-                else:
-                    with Path(options.file).open('rb') as stream:
-                        data = stream.read(1048577)
-                envelope['document'] = data.decode('utf-8')
-                prepared = prepare(envelope)
-            except (OSError, UnicodeError) as exc:
-                prepared = prepare(envelope)
-                prepared['failure'] = {'code':'unreadable_document','message':str(exc)}
-            if args[0] == 'prepare-file':
-                print(json.dumps(prepared,ensure_ascii=False))
-                return int(prepared['status']=='failed')
-            result = enqueue_record(record=prepared,control_db=control_db_path(),
-                                    ledger_db=ledger_path(),client=redis_client())
-            print(json.dumps({'schema':'autoscribe.enqueue-result.v1','call_id':result.call_id,
-                              'record_id':result.record_id,'created':result.created,'failure':result.failure}))
-            return int(bool(result.failure))
-        except Exception as exc:
-            print(json.dumps({'schema':'autoscribe.ingest-error.v1','submission_id':options.submission_id,'failure':str(exc)}))
-            return 1
-    if args == ['prepare']:
-        return ingest_stdin(prepare_only=True, documents=True)
-    if args == ['ingest']:
-        return ingest_stdin(documents=True)
-    if args == ["enqueue"]:
-        return ingest_stdin()
-    if len(args) == 2 and args[0] == "response":
-        try:
-            print(json.dumps(response_record(args[1]), ensure_ascii=False, sort_keys=True, separators=(",", ":")))
-        except Exception as exc:
-            print(f"asc response: {exc}", file=sys.stderr)
-            return 1
-        return 0
-    print(
-        "usage: asc submission-id | asc prepare|ingest|enqueue (NDJSON stdin) | asc prepare-file|ingest-file FILE --submission-id UUID | asc job <submit|status|execute> <dispatch-id> <package-sha256> [dropbox-location|response-sha256] | asc control plans | asc enqueue | asc response <call-id>"
-        "",
-        file=sys.stderr,
-    )
-    return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+parser = argparse.ArgumentParser()
+commands = parser.add_subparsers(dest='command', required=True)
+worker = commands.add_parser('worker-bridge')
+worker.add_argument('operation', choices=('serve','execute','inspect','close-interrupted','prune'))
+worker.add_argument('job', nargs='?')
+forensic = commands.add_parser('retain')
+scope = forensic.add_mutually_exclusive_group(required=True)
+scope.add_argument('--job')
+scope.add_argument('--runtime')
+forensic.add_argument('--ttl', type=int, default=FORENSIC_TTL)
+args = parser.parse_args()
+try:
+    if args.command == 'retain':
+        if args.job is not None:
+            validate_worker_job_id(args.job)
+        if args.runtime is not None:
+            plan_key(args.runtime)
+        print(json.dumps(retain(ledger_path(), redis_client(), job=args.job, runtime=args.runtime, ttl=args.ttl)))
+    else:
+        raise SystemExit(command([args.operation] + ([args.job] if args.job else []),
+                                 ledger_path(), redis_client()))
+except (ProtocolError, ValueError) as error:
+    parser.exit(1, f'asc: {error}\n')

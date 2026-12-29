@@ -5,17 +5,16 @@ import os
 from pathlib import Path
 
 from . import worker_intake as intake
-from .worker_index import Record, RETENTION
+from .worker_index import Record
+from .retention import inventory, write
+from .worker import execute
 from .ids import call_identity, new_submission_id, worker_call_identity
 from .ledger import record_call
-from .preprocess import prepare
 from .worker_wire import LINE, PIPELINE, TRANSFER, canonical, digest, opaque_runtime, require
 
 
 
 def batch_key(identity):
-    # A typed ASC aggregate in the existing Redis runtime, distinct from
-    # RuntimeStore's single-document asc.call.v1 records.
     return 'asc:worker-batch:' + identity
 
 
@@ -37,10 +36,13 @@ class Batch:
                      source_commit_sha=notice['source_commit_sha'], package_sha256=notice['package_sha256'],
                      plan=manifest['plan'], children=[dict(slug=slug, runtime_id=routing[slug], submission_id=child, call_id=call_identity(child))
                                                        for slug, child in children.items()])
-        require(client.command('SET', batch_key(identity), canonical(value).decode(), 'NX', 'EX', RETENTION) == 'OK',
-                'worker_batch_already_allocated')
-        # The Redis record already exists. An interruption before either
-        # ledger write is recoverable for inspection by the existing identity.
+        key = batch_key(identity)
+        inventory(ledger, batch.job, None, key)
+        require(write(client, batch.job, None, (key, *(f'asc:retain:runtime:{r}' for r in sorted(set(routing.values())))), """
+            local deadline = expiry()
+            for i=4,#KEYS do deadline = math.max(deadline, tonumber(redis.call('GET',KEYS[i]) or 0)) end
+            return redis.call('SET',KEYS[3],ARGV[1],'NX','EXAT',deadline)
+        """, canonical(value).decode()) == 'OK', 'worker_batch_already_allocated')
         return batch
 
     def register(self, ledger, plan):
@@ -54,49 +56,28 @@ class Batch:
         for item in manifest['files']:
             slug = item['slug']
             group = routes[slug]
-            plan_id = group['plan_id']
             submission = self.children[slug]
-            work = folder / slug
-            work.mkdir(mode=0o700)
             body = (folder / item['body']).read_bytes().decode()
-            staged = prepare(dict(schema='autoscribe.input.v3', submission_id=submission, source_format='markdown',
-                                  raw_markdown=body, source={'slug': slug}, routing={'plan_id': plan_id},
-                                  baggage={'worker': {'job_id': self.job, 'parent_call_id': self.identity,
-                                                      'slug': slug}}), work_dir=work)
-            require(staged.get('plan') == plan_id and staged['source'].get('slug') == slug and staged['status'] == 'ready',
-                    'worker_preparation_failed')
             record = Record(self.job, group['runtime_id'], slug, group['snapshot_digest'])
-            index = record.enqueue(client, body)
+            index = record.enqueue(ledger, client, body)
             record_call(ledger, call_identity(submission), {'runtime':index})
             pending.append((record, group))
         for record, group in pending:
-            output = record.execute(client, select, group)
-            path = folder / record.slug / 'processed.md'
-            with path.open('xb') as file:
-                file.write(record.read(client, output).encode())
-                file.flush()
-                os.fsync(file.fileno())
-            results[record.slug] = path
+            output = execute(record, ledger, client, select, group)
+            results[record.slug] = (record, output)
         return results
-
-    def retain(self, client, deadline):
-        # Record content has its own bounded expiry from publication.
-        require(client.command('EXPIREAT', batch_key(self.identity), deadline) == 1,
-                'worker_retention_unverified')
-
 
 def payload_identity(notice, plan):
     return {key: notice[key] for key in ('job_id', 'origin_id', 'source_commit_sha', 'package_sha256')} | {'plan': plan}
 
 
-def write_result(folder: Path, notice, manifest, batch, paths):
-    require(set(paths) == set(batch.children) and opaque_runtime(batch.identity), 'invalid_worker_export_members')
+def write_result(folder: Path, notice, manifest, batch, client, outputs):
+    require(set(outputs) == set(batch.children) and opaque_runtime(batch.identity), 'invalid_worker_export_members')
     files = []
     for item in manifest['files']:
         slug = item['slug']
-        path = paths[slug]
-        with path.open('rb') as file:
-            data = file.read(LINE + 1)
+        record, output = outputs[slug]
+        data = record.read(client, output).encode()
         require(len(data) <= LINE, 'worker_result_line_limit')
         files.append(dict(slug=slug, body_sha256=digest(data)))
     metadata = payload_identity(notice, manifest['plan'])
@@ -117,8 +98,8 @@ def write_result(folder: Path, notice, manifest, batch, paths):
         stream.write(header)
         total = len(normal)
         for item in files:
-            with paths[item['slug']].open('rb') as file:
-                data = file.read(LINE + 1)
+            record, output = outputs[item['slug']]
+            data = record.read(client, output).encode()
             require(len(data) <= LINE and digest(data) == item['body_sha256'], 'worker_export_body_changed')
             line = canonical(dict(item, type='body', response_id=response_id, bytes=len(data), body=data.decode())) + b'\n'
             total += len(line)

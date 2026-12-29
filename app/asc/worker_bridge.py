@@ -10,21 +10,21 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import threading
 import time
 
 from biznet_common.redis import RedisError
 
 from . import worker_intake as intake
-from .ids import call_identity, validate_worker_job_id, worker_call_identity
+from .ids import validate_worker_job_id, worker_call_identity
 from .settings import release_identity
-from .worker_batch import Batch, RETENTION, write_failure, write_result
+from .worker_batch import Batch, write_failure, write_result
 from .worker_wire import WorkerRejected, KEY, MIME, PLAN, ProtocolError, Worker, canonical, collect, digest, matches, notification, record, remaining, require, worker_url
 
 PATH = '/autoscribe/worker/v1/input-available'
 PORT = 8766
-CONTROL = 2 * 1024 * 1024
+SPOOL_RETENTION = 30 * 86400
+INGRESS_LIMIT = 2 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ def accepted(ledger, config, raw, authorization, launch=handoff):
     except ProtocolError:
         return 403, 'ingress_not_authorized'
     try:
-        value = record(raw, CONTROL)
+        value = record(raw, INGRESS_LIMIT)
         if value.get('type') == 'snapshot':
             return 202, admit(ledger, value)
         notice = notification(value)
@@ -158,7 +158,7 @@ def serve(ledger, config):
             if self.headers.get_all('Transfer-Encoding') or len(lengths) != 1 or not matches(r'[1-9][0-9]{0,6}', lengths[0]):
                 self.reply(400, 'invalid_request_length')
                 return
-            if int(lengths[0]) > CONTROL:
+            if int(lengths[0]) > INGRESS_LIMIT:
                 self.reply(413, 'notice_too_large')
                 return
             if len(authorizations) != 1:
@@ -190,17 +190,6 @@ def serve(ledger, config):
                 pass
 
     with Listener(('127.0.0.1', PORT), Handler) as listener:
-        from .worker_snapshot import TTL, renew_queued
-
-        def queued_leases():
-            while True:
-                try:
-                    renew_queued(ledger)
-                except Exception:
-                    logging.warning('Queued snapshot renewal unavailable')
-                time.sleep(min(240, TTL // 3))
-
-        threading.Thread(target=queued_leases, daemon=True).start()
         listener.serve_forever()
 
 
@@ -212,7 +201,7 @@ def sync_directory(directory):
         os.close(fd)
 
 
-def execute(ledger, control, client, config, identifier, worker=None):
+def execute(ledger, client, config, identifier, worker=None):
     validate_worker_job_id(identifier)
     notice = intake.begin(ledger, identifier, config.pin())
     if notice is None:
@@ -233,42 +222,41 @@ def execute(ledger, control, client, config, identifier, worker=None):
         folder.mkdir(mode=0o700)
         sync_directory(config.spool)
         manifest, plan_id = collect(worker, notice, folder, lambda slug: config.plan(notice, slug), observed)
-        from .worker_snapshot import lease
+        from .worker_snapshot import resolve
+
+        def select(group):
+            return resolve(notice, group, client)
+        for group in notice['groups']:
+            select(group)
         allocating = True
         batch = Batch.allocate(ledger, client, notice, manifest)
         code = 'execution_failed'
         batch.register(ledger, plan)
-        with lease(ledger, notice, client, worker) as select:
-            for group in notice['groups']:
-                select(group)
-            paths = batch.run(ledger, select, client, notice, manifest, folder)
+        outputs = batch.run(ledger, select, client, notice, manifest, folder)
         code = 'export_failed'
-        path = write_result(folder, notice, manifest, batch, paths)
+        path = write_result(folder, notice, manifest, batch, client, outputs)
         state, code = 'worker-exported', None
     except Exception as problem:
+        if isinstance(problem, ProtocolError) and str(problem) in (
+                'snapshot_expired_or_missing','snapshot_expired','missing_content',
+                'index_expired_or_missing','step_unavailable_or_uncertain','output_conflict'):
+            code = 'runtime_data_unavailable'
         if batch is None and allocating:
             # A lost Redis allocation response is not proof of failure before
             # allocation. Keep it for inspection without sending a claim.
             code = 'allocation_unverified'
         with (folder / 'worker-diagnostic.json').open('xb') if folder.is_dir() and not folder.is_symlink() else open(os.devnull, 'wb') as diagnostic:
             diagnostic.write(canonical(dict(stage=code, error_type=type(problem).__name__,
-                                            detail='worker operation failed')) + b'\n')
+                                            detail=str(problem) if isinstance(problem, ProtocolError) else 'worker operation failed')) + b'\n')
             diagnostic.flush()
             if folder.is_dir() and not folder.is_symlink():
                 os.fsync(diagnostic.fileno())
         if plan is not None and code != 'allocation_unverified':
             path = write_failure(folder, notice, plan, code, batch)
-    deadline = int(time.time()) + RETENTION
+    deadline = int(time.time()) + SPOOL_RETENTION
     if folder.is_dir():
         sync_directory(folder)
     intake.finish(ledger, identifier, state, deadline, code)
-    if batch is not None:
-        try:
-            batch.retain(client, deadline)
-        except (RedisError, OSError, ValueError):
-            pass
-        else:
-            intake.retained(ledger, identifier)
     if path is None:
         return 1
     if not intake.claim_send(ledger, identifier):
@@ -282,6 +270,9 @@ def execute(ledger, control, client, config, identifier, worker=None):
         intake.finish_send(ledger, identifier, 'uncertain')
         return 1
     intake.finish_send(ledger, identifier, 'confirmed')
+    if state == 'worker-exported':
+        path.unlink()
+        sync_directory(folder)
     return int(state != 'worker-exported')
 
 
@@ -305,16 +296,15 @@ def trace(ledger, client, identifier):
             children = value['children']
             state = 'available'
         elif identity or row['error'] == 'allocation_unverified':
-            state = 'expired' if identity and row['worker_retained'] and row['worker_deadline'] <= time.time() else 'missing_or_unverified'
+            state = 'expired_or_missing' if identity else 'allocation_unverified'
     except (RedisError, OSError, ValueError, KeyError, TypeError):
         state = 'unavailable'
     return dict(job_id=identifier, state=row['state'], plan=row['worker_plan'], failure_code=row['error'], runtime_redis_id=identity,
                 runtime_evidence=state, children=children, local_return=row['worker_send'],
-                retention_deadline=row['worker_deadline'], redis_retention_verified=bool(row['worker_retained']))
+                retention_deadline=row['worker_deadline'])
 
 
-def close_interrupted(ledger, client, identifier, *, now=time.time):
-    from .worker_batch import Batch, RETENTION, batch_key
+def close_interrupted(ledger, identifier, *, now=time.time):
     validate_worker_job_id(identifier)
     current = intake.inspect_row(ledger, identifier)
     require(current and current['state'] in ('worker-claimed', 'worker-running'), 'worker_not_open')
@@ -325,27 +315,8 @@ def close_interrupted(ledger, client, identifier, *, now=time.time):
     properties = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
     require(properties.get('ActiveState') in ('inactive', 'failed') and properties.get('Job', '') in ('', '0'),
             'worker_unit_not_quiescent')
-    identity = worker_call_identity(identifier)
-    raw = client.command('GET', batch_key(identity))
-    batch = None
-    if raw is not None:
-        value = json.loads(raw)
-        require(value['schema'] == 'asc.worker-batch.v1' and value['worker_job_id'] == identifier
-                and value['call_id'] == identity, 'worker_runtime_identity_mismatch')
-        children = {}
-        for child in value['children']:
-            require(matches(r'[a-z]{3}_[0-9A-HJKMNP-TV-Z]{16}', child['slug'])
-                    and child['slug'] not in children and child['call_id'] == call_identity(child['submission_id']),
-                    'worker_child_identity_mismatch')
-            children[child['slug']] = child['submission_id']
-        batch = Batch(identity, identifier, children)
-    else:
-        require(not current['worker_call_id'], 'worker_runtime_missing')
-    deadline = int(now()) + RETENTION
+    deadline = int(now()) + SPOOL_RETENTION
     intake.finish(ledger, identifier, 'worker-failed', deadline, 'operator_interrupted', interrupted=True)
-    if batch is not None:
-        batch.retain(client, deadline)
-        intake.retained(ledger, identifier)
 
 
 def prune(ledger, config, identifier):
@@ -361,7 +332,7 @@ def prune(ledger, config, identifier):
     # Keep the immutable intake tombstone so an expired ULID cannot replay.
 
 
-def command(args, ledger, control, client):
+def command(args, ledger, client):
     os.umask(0o077)
     if len(args) == 2 and args[0] == 'inspect':
         print(canonical(trace(ledger, client, args[1])).decode())
@@ -372,9 +343,9 @@ def command(args, ledger, control, client):
         return 0
     if len(args) == 2 and args[0] == 'execute':
         logging.disable(logging.CRITICAL)
-        return execute(ledger, control, client, config, args[1])
+        return execute(ledger, client, config, args[1])
     if len(args) == 2 and args[0] == 'close-interrupted':
-        close_interrupted(ledger, client, args[1])
+        close_interrupted(ledger, args[1])
         return 0
     if len(args) == 2 and args[0] == 'prune':
         prune(ledger, config, args[1])
