@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-from .control import materialize_plan, sync_directory
+from .control import materialize_plan
+from .worker_bridge import sync_directory
 from .worker import load_registry
 
 ROOT = Path('/etc/autoscribe/production/cloudflare/plans')
