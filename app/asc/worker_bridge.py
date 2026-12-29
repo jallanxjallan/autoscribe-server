@@ -19,7 +19,7 @@ from biznet_common.redis import RedisError
 from . import worker_intake as intake
 from .ids import call_identity, validate_worker_job_id, worker_call_identity
 from .settings import release_identity
-from .worker_batch import Batch, RETENTION, validate_plan, write_failure, write_result
+from .worker_batch import Batch, RETENTION, production_control, write_failure, write_result
 from .worker_wire import WorkerRejected, KEY, MIME, PLAN, ProtocolError, Worker, canonical, collect, digest, matches, notification, record, remaining, require, worker_url
 
 PATH = '/autoscribe/worker/v1/input-available'
@@ -192,7 +192,6 @@ def sync_directory(directory):
 
 
 def execute(ledger, control, client, config, identifier, worker=None):
-    from .worker_batch import Batch, RETENTION, validate_plan, write_failure, write_result
     validate_worker_job_id(identifier)
     notice = intake.begin(ledger, identifier, config.pin())
     if notice is None:
@@ -213,7 +212,7 @@ def execute(ledger, control, client, config, identifier, worker=None):
         folder.mkdir(mode=0o700)
         sync_directory(config.spool)
         manifest, plan_id = collect(worker, notice, folder, lambda slug: config.plan(notice, slug), observed)
-        validate_plan(control, plan_id, notice['control_revision'])
+        control = production_control(control, plan_id, notice['control_revision'])
         allocating = True
         batch = Batch.allocate(ledger, client, notice, manifest)
         code = 'execution_failed'

@@ -119,6 +119,27 @@ class Batch:
         require(state == 1, 'worker_retention_unverified')
 
 
+def production_control(control: Path, plan_id: str, revision: str) -> Path:
+    """Select a root-managed snapshot using only authenticated routing fields."""
+    from .worker_wire import COMMIT, PLAN, matches
+
+    require(matches(PLAN, plan_id) and matches(COMMIT, revision), 'invalid_production_plan')
+    snapshots = Path('/etc/autoscribe/production/cloudflare/plans')
+    selected = snapshots / plan_id / revision / 'control.sqlite'
+    try:
+        info = selected.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        # Identity-001 baseline. The same revision check applies below.
+        selected = control
+    else:
+        import stat
+
+        require(selected.resolve() == selected and stat.S_ISREG(info.st_mode)
+                and info.st_uid == 0 and not info.st_mode & 0o222, 'invalid_production_snapshot')
+    validate_plan(selected, plan_id, revision)
+    return selected
+
+
 def validate_plan(control, plan_id, revision):
     require(materialize_plan(control, plan_id).revision == revision, 'worker_plan_not_authorized')
 
