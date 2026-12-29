@@ -1,20 +1,25 @@
 """One typed component invocation path; provider authority remains in Common."""
 from __future__ import annotations
 import json
-import logging
+from .component_io import model_input, run_raw, retrieve, script_input
 import os
 from pathlib import Path
 import subprocess
-import sys
+import base64
 
-import biznet_common
+from .models.call import ProviderResponse
 from .settings import release_identity
 from .models.call import (Call, Invocation, StepExecution, StepResult,
                           ErrorInfo, InvalidRecord, RetrievalResult, RetrievalConfiguration)
 
 
 def load_registry(path: Path) -> dict[str, Path]:
-    raw=json.loads(path.read_text())
+    def unique(entries):
+        data = dict(entries)
+        if len(data) != len(entries):
+            raise InvalidRecord('Ambiguous component registry')
+        return data
+    raw=json.loads(path.read_text(), object_pairs_hook=unique)
     if not isinstance(raw,dict):raise InvalidRecord('Executable registry must be an object')
     result={}
     for name,target in raw.items():
@@ -24,21 +29,45 @@ def load_registry(path: Path) -> dict[str, Path]:
     return result
 
 
-def run_extension(executable: Path, invocation: Invocation, timeout: float) -> StepResult:
+def run_extension(executable: Path, invocation: Invocation, timeout: float, client=None) -> StepResult:
     if not executable.is_file() or not os.access(executable,os.X_OK):raise InvalidRecord('Registered component is not executable')
-    roots=dict.fromkeys((str(Path(__file__).resolve().parents[1]),str(Path(biznet_common.__file__).resolve().parents[1])))
-    env=dict(os.environ,PYTHONPATH=os.pathsep.join(roots),
-             PATH=str(Path(sys.executable).parent)+os.pathsep+os.environ.get('PATH','/usr/bin:/bin'))
-    model_step = invocation.context.engine_kind == 'llm'
-    if model_step:
-        env['AUTOSCRIBE_LLM_TIMEOUT_SECONDS'] = str(timeout)
-    process=subprocess.run([str(executable)],input=invocation.model_dump_json()+'\n',text=True,
-        capture_output=True,check=False,timeout=timeout + 5.0 if model_step else timeout,close_fds=True,env=env)
-    if process.returncode:raise InvalidRecord(f'Component exited {process.returncode}: {process.stderr.strip()}')
-    if process.stderr:logging.getLogger(__name__).info('Component %s diagnostic: %s',invocation.context.component,process.stderr.strip())
-    if len(process.stdout.encode('utf-8'))>4_194_304:raise InvalidRecord('Component result exceeds protocol limit')
-    try:return StepResult.model_validate_json(process.stdout)
-    except ValueError as exc:raise InvalidRecord('Component stdout must be one asc.step-result.v1 JSON result') from exc
+    context = invocation.context
+    call = context.load_call(client)
+    step = next(x for x in call.plan.steps if x.position == context.position)
+    text = invocation.input.text
+    if context.engine_kind == 'script':
+        data = script_input(context.component, step.args, text, call.source.original_text,
+                            call.source.original_body, call.source.processing_text,
+                            lambda n: call.result(n).text)
+        return invocation.result(text=run_raw(executable, data, timeout))
+    if context.engine_kind == 'rag':
+        return invocation.result(text=text, data=retrieve(executable, step.args, text, timeout),
+                                 assets=invocation.input.assets)
+    images = []
+    for asset in invocation.input.assets:
+        if asset.uri:
+            images.append((asset.uri, 'auto'))
+        elif text and f']({asset.path})' in text:
+            original = next(a for a in call.source.assets if a.path == asset.path and a.sha256 == asset.sha256)
+            suffix = Path(asset.path).suffix.lower().lstrip('.')
+            kind = {'jpg':'jpeg','jpeg':'jpeg','png':'png','webp':'webp','gif':'gif'}[suffix]
+            images.append(('data:image/'+kind+';base64,'+base64.b64encode(bytes.fromhex(original.content_hex)).decode(),'auto'))
+    chain = []
+    previous = context.input_position
+    while previous is not None:
+        state = call.steps[str(previous)]
+        if state.invocation.context.engine_kind != 'rag':
+            break
+        chain.insert(0, state.result.data)
+        previous = state.invocation.context.input_position
+    if text is None:
+        text = json.dumps(invocation.input.data, ensure_ascii=False, sort_keys=True, separators=(',',':'))
+    response = json.loads(run_raw(executable, model_input(step, text, chain, images, timeout), timeout, model=True))
+    content = response.pop('text')
+    provider = ProviderResponse.model_validate(response)
+    if provider.status != 'completed':
+        raise InvalidRecord('Provider incomplete')
+    return invocation.result(text=content, provider=provider)
 
 
 def execute(invocation: Invocation, client, registry: dict[str, Path], *, script_timeout=30.0,llm_timeout=120.0) -> StepResult:
@@ -51,10 +80,7 @@ def execute(invocation: Invocation, client, registry: dict[str, Path], *, script
         executable=registry.get(invocation.context.component)
         if executable is None:raise InvalidRecord('Unregistered component')
         timeout = llm_timeout if invocation.context.engine_kind == 'llm' else script_timeout
-        component_invocation = invocation
-        if invocation.context.engine_kind == 'script' and invocation.context.component == 'append-response':
-            component_invocation = invocation.model_copy(update={'original_prompt': call.source.original_text})
-        result=run_extension(executable,component_invocation,timeout)
+        result=run_extension(executable,invocation,timeout,client)
         if invocation.context.engine_kind=='rag' and result.status=='completed':
             try:retrieval=RetrievalResult.model_validate(result.data)
             except ValueError as exc:raise InvalidRecord('Malformed canonical retrieval result') from exc
@@ -67,7 +93,7 @@ def execute(invocation: Invocation, client, registry: dict[str, Path], *, script
             raise InvalidRecord('Component result ownership mismatch')
     except (InvalidRecord,ValueError,subprocess.TimeoutExpired,OSError) as exc:
         result=invocation.result(status='failed',error=ErrorInfo(code=type(exc).__name__,
-            message=str(exc) or type(exc).__name__,stage=invocation.context.engine_kind,
+            message='Component execution failed',stage=invocation.context.engine_kind,
             uncertain=isinstance(exc,subprocess.TimeoutExpired)))
     current=Call.load(call.identity,client)
     state=current.steps[str(position)]

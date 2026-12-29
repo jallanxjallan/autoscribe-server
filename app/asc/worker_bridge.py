@@ -19,12 +19,12 @@ from biznet_common.redis import RedisError
 from . import worker_intake as intake
 from .ids import call_identity, validate_worker_job_id, worker_call_identity
 from .settings import release_identity
-from .worker_batch import Batch, RETENTION, production_control, write_failure, write_result
+from .worker_batch import Batch, RETENTION, write_failure, write_result
 from .worker_wire import WorkerRejected, KEY, MIME, PLAN, ProtocolError, Worker, canonical, collect, digest, matches, notification, record, remaining, require, worker_url
 
 PATH = '/autoscribe/worker/v1/input-available'
 PORT = 8766
-CONTROL = 4096
+CONTROL = 2 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -81,19 +81,29 @@ def handoff(identifier):
 
 
 def accepted(ledger, config, raw, authorization, launch=handoff):
+    from .worker_snapshot import admit, preflight, ComponentMismatch
     try:
-        notice = notification(record(raw, CONTROL))
-    except ProtocolError as problem:
-        return 400, str(problem)
-    try:
-        config.authorize(notice, authorization)
+        config.authorize(None, authorization)
     except ProtocolError:
         return 403, 'ingress_not_authorized'
+    try:
+        value = record(raw, CONTROL)
+        if value.get('type') == 'snapshot':
+            return 202, admit(ledger, value)
+        notice = notification(value)
+        preflight(notice)
+    except ComponentMismatch as problem:
+        return 422, problem.args[0]
+    except ProtocolError as problem:
+        return 400, str(problem)
+    except Exception:
+        return 422, 'snapshot_validation_failed'
     identifier = notice['job_id']
     outcome = intake.claim(ledger, notice, config.pin())
     if outcome == 'conflict':
         return 409, 'intake_identity_conflict'
-    if outcome == 'new':
+    if outcome == 'new' or intake.inspect_row(ledger, identifier)['state'] == 'worker-claimed':
+        # A repeated systemd start targets the same unit. begin() fences execution.
         try:
             launch(identifier)
         except (subprocess.SubprocessError, OSError):
@@ -145,7 +155,7 @@ def serve(ledger, config):
             if kinds != [MIME] or self.headers.get('Content-Encoding', 'identity') != 'identity':
                 self.reply(415, 'invalid_media_type')
                 return
-            if self.headers.get_all('Transfer-Encoding') or len(lengths) != 1 or not matches(r'[1-9][0-9]{0,3}', lengths[0]):
+            if self.headers.get_all('Transfer-Encoding') or len(lengths) != 1 or not matches(r'[1-9][0-9]{0,6}', lengths[0]):
                 self.reply(400, 'invalid_request_length')
                 return
             if int(lengths[0]) > CONTROL:
@@ -155,7 +165,7 @@ def serve(ledger, config):
                 self.reply(403, 'ingress_not_authorized')
                 return
             try:
-                deadline = time.monotonic() + 0.6
+                deadline = time.monotonic() + 5
                 raw = bytearray()
                 while len(raw) < int(lengths[0]):
                     self.request.settimeout(remaining(deadline))
@@ -180,6 +190,17 @@ def serve(ledger, config):
                 pass
 
     with Listener(('127.0.0.1', PORT), Handler) as listener:
+        from .worker_snapshot import TTL, renew_queued
+
+        def queued_leases():
+            while True:
+                try:
+                    renew_queued(ledger)
+                except Exception:
+                    logging.warning('Queued snapshot renewal unavailable')
+                time.sleep(min(240, TTL // 3))
+
+        threading.Thread(target=queued_leases, daemon=True).start()
         listener.serve_forever()
 
 
@@ -212,12 +233,15 @@ def execute(ledger, control, client, config, identifier, worker=None):
         folder.mkdir(mode=0o700)
         sync_directory(config.spool)
         manifest, plan_id = collect(worker, notice, folder, lambda slug: config.plan(notice, slug), observed)
-        control = production_control(control, plan_id, notice['control_revision'])
+        from .worker_snapshot import lease
         allocating = True
         batch = Batch.allocate(ledger, client, notice, manifest)
         code = 'execution_failed'
         batch.register(ledger, plan)
-        paths = batch.run(ledger, control, client, plan_id, manifest, folder)
+        with lease(ledger, notice, client, worker) as select:
+            for group in notice['groups']:
+                select(group)
+            paths = batch.run(ledger, select, client, notice, manifest, folder)
         code = 'export_failed'
         path = write_result(folder, notice, manifest, batch, paths)
         state, code = 'worker-exported', None
@@ -228,7 +252,7 @@ def execute(ledger, control, client, config, identifier, worker=None):
             code = 'allocation_unverified'
         with (folder / 'worker-diagnostic.json').open('xb') if folder.is_dir() and not folder.is_symlink() else open(os.devnull, 'wb') as diagnostic:
             diagnostic.write(canonical(dict(stage=code, error_type=type(problem).__name__,
-                                            detail=str(problem))) + b'\n')
+                                            detail='worker operation failed')) + b'\n')
             diagnostic.flush()
             if folder.is_dir() and not folder.is_symlink():
                 os.fsync(diagnostic.fileno())

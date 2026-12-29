@@ -58,6 +58,11 @@ def inspect(path, plan_id, revision, release):
     plan = materialize_plan(path, plan_id)
     if plan.revision != revision or not plan.label.isprintable() or not plan.label.strip():
         raise ValueError('Invalid plan revision or label')
+    return validate_components(plan, release) | dict(label=plan.label, snapshot=plan.snapshot_sha256,
+                                                       database=checksum(path))
+
+
+def validate_components(plan, release):
     manifest = json.loads((release / 'manifest.json').read_text())
     registry_file = release / 'extensions/registry.json'
     registry = load_registry(registry_file)
@@ -84,15 +89,10 @@ def inspect(path, plan_id, revision, release):
                 raise ValueError('OpenAI SDK unavailable')
         elif step.engine_kind == 'rag':
             raise ValueError('RAG production candidate availability has no offline verifier')
-        elif component in {'compose-text', 'append-response'}:
-            configuration = dict(configuration=step.args, position=step.position,
-                                 predecessors=[s.position for s in plan.steps if s.position < step.position])
-            subprocess.run([sys.executable, '-B', str(executable), '--validate-config'],
-                           input=json.dumps(configuration), text=True, capture_output=True, timeout=10, check=True)
-        elif component not in {'smoke-test', 'prepend-seen'} or step.args:
-            raise ValueError(f'No structural configuration validator for {component}')
-    return dict(label=plan.label, snapshot=plan.snapshot_sha256, database=checksum(path),
-                release=release.name, manifest=checksum(release / 'manifest.json'),
+        else:
+            from .component_io import validate_script
+            validate_script(component, step.args, {s.position for s in plan.steps if s.position < step.position})
+    return dict(release=release.name, manifest=checksum(release / 'manifest.json'),
                 registry=checksum(registry_file), components=components)
 
 

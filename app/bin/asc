@@ -86,7 +86,7 @@ def main() -> int:
     if args and args[0] == "worker-bridge":
         from asc.worker_bridge import command
         try:
-            return command(args[1:], ledger_path(), control_db_path(), redis_client())
+            return command(args[1:], ledger_path(), None, redis_client())
         except Exception:
             print('asc worker-bridge: operation failed; inspect the durable Worker job', file=sys.stderr)
             return 1

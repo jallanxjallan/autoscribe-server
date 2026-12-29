@@ -71,7 +71,7 @@ def record(raw, limit=LINE):
 
 
 def notification(value):
-    require(set(value) == {'type', 'job_id', 'owner_id', 'plan_id', 'control_revision', 'origin_id', 'source_commit_sha', 'package_sha256'}
+    require(set(value) == {'groups', 'type', 'job_id', 'owner_id', 'plan_id', 'control_revision', 'origin_id', 'source_commit_sha', 'package_sha256'}
             and value['type'] == 'input_available', 'invalid_notification')
     try:
         validate_worker_job_id(value['job_id'])
@@ -81,6 +81,21 @@ def notification(value):
             and matches(KEY, value['owner_id']) and matches(KEY, value['origin_id'])
             and matches(COMMIT, value['source_commit_sha']) and matches(SHA, value['package_sha256']),
             'invalid_notification')
+    groups = value['groups']
+    require(isinstance(groups, list) and 0 < len(groups) <= 128, 'invalid_groups')
+    seen = set()
+    plans = {}
+    for group in groups:
+        require(isinstance(group, dict) and set(group) == {'runtime_id','snapshot_digest','plan_id','control_revision','slugs'}
+                and matches(r'[0-9a-f]{32}', group['runtime_id']) and matches(SHA, group['snapshot_digest'])
+                and matches(PLAN, group['plan_id']) and matches(COMMIT, group['control_revision'])
+                and group['plan_id'] not in plans and isinstance(group['slugs'], list) and group['slugs'],
+                'invalid_group')
+        plans[group['plan_id']] = group['control_revision']
+        for slug in group['slugs']:
+            require(matches(SLUG, slug) and slug not in seen, 'invalid_record_assignment')
+            seen.add(slug)
+    require(plans.get(value['plan_id']) == value['control_revision'], 'invalid_primary_plan')
     return value
 
 
@@ -162,8 +177,15 @@ class Worker:
                                timeout=remaining(deadline), context=ssl.create_default_context())
 
     def input(self, job, ordinal):
+        return self._get(f'/pipeline/jobs/{job}/input/{ordinal}')
+
+    def snapshot(self, job, runtime):
+        validate_worker_job_id(job)
+        require(matches(r'[0-9a-f]{32}', runtime), 'invalid_runtime_id')
+        return self._get(f'/pipeline/jobs/{job}/snapshot/{runtime}')
+
+    def _get(self, path):
         deadline = time.monotonic() + TIMEOUT
-        path = f'/pipeline/jobs/{job}/input/{ordinal}'
         try:
             with closing(self.connect(deadline)) as conn:
                 conn.connect()
@@ -230,6 +252,10 @@ def collect(worker, claim, folder, resolve_plan, observed_plan):
         slugs.append(item['slug'])
     require(len(slugs) == len(set(slugs)), 'duplicate_slug')
     binding = {key: manifest[key] for key in ('source_commit_sha', 'plan')}
+    routing = {slug:g['plan_id'] for g in claim['groups'] for slug in g['slugs']}
+    require(set(routing) == set(slugs), 'invalid_record_assignment')
+    if len(claim['groups']) > 1:
+        binding['record_plans'] = [routing[slug] for slug in slugs]
     require(manifest['submission_key'] == digest(canonical(dict(binding, slugs=slugs))), 'submission_key_mismatch')
     observed_plan(manifest['plan'])
     plan_id = resolve_plan(manifest['plan'])

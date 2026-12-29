@@ -1,21 +1,16 @@
 """Native ASC parent for one Worker batch of single-document Calls."""
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 
 from . import worker_intake as intake
-from .control import materialize_plan
-from .enqueue import enqueue_record
+from .worker_index import Record, RETENTION
 from .ids import call_identity, new_submission_id, worker_call_identity
 from .ledger import record_call
-from .models.call import Call, ErrorInfo, RuntimeStore
 from .preprocess import prepare
-from .worker import load_registry, run_plan
 from .worker_wire import LINE, PIPELINE, TRANSFER, canonical, digest, opaque_runtime, require
 
-RETENTION = 30 * 86400
 
 
 def batch_key(identity):
@@ -36,12 +31,13 @@ class Batch:
         require(opaque_runtime(identity), 'invalid_runtime_redis_id')
         children = {item['slug']: new_submission_id() for item in manifest['files']}
         batch = cls(identity, notice['job_id'], children)
+        routing = {slug:g['runtime_id'] for g in notice['groups'] for slug in g['slugs']}
         value = dict(schema='asc.worker-batch.v1', call_id=identity, worker_job_id=batch.job,
                      origin_id=notice['origin_id'],
                      source_commit_sha=notice['source_commit_sha'], package_sha256=notice['package_sha256'],
-                     plan=manifest['plan'], children=[dict(slug=slug, submission_id=child, call_id=call_identity(child))
+                     plan=manifest['plan'], children=[dict(slug=slug, runtime_id=routing[slug], submission_id=child, call_id=call_identity(child))
                                                        for slug, child in children.items()])
-        require(client.command('SET', batch_key(identity), canonical(value).decode(), 'NX') == 'OK',
+        require(client.command('SET', batch_key(identity), canonical(value).decode(), 'NX', 'EX', RETENTION) == 'OK',
                 'worker_batch_already_allocated')
         # The Redis record already exists. An interruption before either
         # ledger write is recoverable for inspection by the existing identity.
@@ -51,13 +47,14 @@ class Batch:
         record_call(ledger, self.identity, {'runtime': batch_key(self.identity)})
         intake.record_batch(ledger, self.job, self.identity, plan)
 
-    def run(self, ledger, control, client, plan_id, manifest, folder):
-        registry_path = Path(os.environ['AUTOSCRIBE_EXTENSION_REGISTRY'])
-        require(registry_path.is_absolute(), 'invalid_extension_registry_path')
-        registry = load_registry(registry_path)
+    def run(self, ledger, select, client, notice, manifest, folder):
+        routes = {slug:g for g in notice['groups'] for slug in g['slugs']}
         results = {}
+        pending = []
         for item in manifest['files']:
             slug = item['slug']
+            group = routes[slug]
+            plan_id = group['plan_id']
             submission = self.children[slug]
             work = folder / slug
             work.mkdir(mode=0o700)
@@ -66,82 +63,26 @@ class Batch:
                                   raw_markdown=body, source={'slug': slug}, routing={'plan_id': plan_id},
                                   baggage={'worker': {'job_id': self.job, 'parent_call_id': self.identity,
                                                       'slug': slug}}), work_dir=work)
-            with (work / 'prepared.json').open('xb') as evidence:
-                evidence.write(canonical(staged) + b'\n')
-                evidence.flush()
-                os.fsync(evidence.fileno())
             require(staged.get('plan') == plan_id and staged['source'].get('slug') == slug and staged['status'] == 'ready',
                     'worker_preparation_failed')
-            # Worker bodies are already frontmatter-free. A leading delimiter
-            # in a body is content, not a second envelope.
-            staged.update(content=body, content_sha256=digest(body.encode()))
-            child = enqueue_record(record=staged, control_db=control, ledger_db=ledger, client=client, legacy_export=False)
-            require(child.created and child.call_id == call_identity(submission), 'worker_child_already_allocated')
-            call = Call.load(child.call_id, client)
-            try:
-                if not call.terminal:
-                    call = run_plan(call, client, registry)
-            except Exception as exc:
-                latest = Call.load(child.call_id, client)
-                if not latest.terminal:
-                    latest.evolve(error=ErrorInfo(code='worker_component_error', message=str(exc) or type(exc).__name__,
-                                                  stage='execution', uncertain=True).model_dump()).save(client)
-                raise
-            require(call.terminal and not call.error, 'worker_processing_failed')
-            # A slug is an identity, never an output path supplied by a model.
-            require(call.source.identity == slug, 'worker_result_slug_mismatch')
-            path = work / 'processed.md'
+            record = Record(self.job, group['runtime_id'], slug, group['snapshot_digest'])
+            index = record.enqueue(client, body)
+            record_call(ledger, call_identity(submission), {'runtime':index})
+            pending.append((record, group))
+        for record, group in pending:
+            output = record.execute(client, select, group)
+            path = folder / record.slug / 'processed.md'
             with path.open('xb') as file:
-                file.write(call.final_result.delivery_text.encode())
+                file.write(record.read(client, output).encode())
                 file.flush()
                 os.fsync(file.fileno())
-            results[slug] = path
+            results[record.slug] = path
         return results
 
     def retain(self, client, deadline):
-        # Check all existing keys before setting any expiry. Planned but
-        # unallocated children have no evidence to expire.
-        keys = [batch_key(self.identity), *(RuntimeStore.key(call_identity(child)) for child in self.children.values())]
-        state = client.command('EVAL', """
-            local parent = redis.call('GET', KEYS[1])
-            if not parent or cjson.decode(parent).worker_job_id ~= ARGV[1] then return -1 end
-            for i=2,#KEYS do
-              local data = redis.call('GET', KEYS[i])
-              if data then
-                local ref = cjson.decode(data).baggage.worker
-                if not ref or ref.job_id ~= ARGV[1] or ref.parent_call_id ~= ARGV[2] then return -1 end
-              end
-            end
-            if tonumber(ARGV[3]) <= tonumber(redis.call('TIME')[1]) then return -1 end
-            for i=1,#KEYS do redis.call('EXPIREAT', KEYS[i], ARGV[3]) end
-            return 1
-            """, len(keys), *keys, self.job, self.identity, deadline)
-        require(state == 1, 'worker_retention_unverified')
-
-
-def production_control(control: Path, plan_id: str, revision: str) -> Path:
-    """Select a root-managed snapshot using only authenticated routing fields."""
-    from .worker_wire import COMMIT, PLAN, matches
-
-    require(matches(PLAN, plan_id) and matches(COMMIT, revision), 'invalid_production_plan')
-    snapshots = Path('/etc/autoscribe/production/cloudflare/plans')
-    selected = snapshots / plan_id / revision / 'control.sqlite'
-    try:
-        info = selected.stat(follow_symlinks=False)
-    except FileNotFoundError:
-        # Identity-001 baseline. The same revision check applies below.
-        selected = control
-    else:
-        import stat
-
-        require(selected.resolve() == selected and stat.S_ISREG(info.st_mode)
-                and info.st_uid == 0 and not info.st_mode & 0o222, 'invalid_production_snapshot')
-    validate_plan(selected, plan_id, revision)
-    return selected
-
-
-def validate_plan(control, plan_id, revision):
-    require(materialize_plan(control, plan_id).revision == revision, 'worker_plan_not_authorized')
+        # Record content has its own bounded expiry from publication.
+        require(client.command('EXPIREAT', batch_key(self.identity), deadline) == 1,
+                'worker_retention_unverified')
 
 
 def payload_identity(notice, plan):
