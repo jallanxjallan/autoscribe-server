@@ -96,6 +96,13 @@ def inspect(path, plan_id, revision, release):
                 registry=checksum(registry_file), components=components)
 
 
+def inspect_slot(target, plan_id, revision, release):
+    info = target.stat()
+    if info.st_uid != 0 or info.st_mode & 0o222 or target.resolve() != target:
+        raise ValueError('Production snapshot is not immutable')
+    return inspect(target, plan_id, revision, release)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['validate', 'prepare', 'ready', 'graph', 'catalogue'])
@@ -126,7 +133,11 @@ def main():
             raise ValueError('Unexpected revision')
         print(graph.model_dump_json())
         return
-    if args.action == 'prepare':
+    if args.action == 'prepare' and target.exists():
+        evidence = inspect_slot(target, args.plan_id, args.revision, release)
+        if json.loads(args.evidence) != evidence:
+            raise ValueError('Existing production snapshot differs from approved validation')
+    elif args.action == 'prepare':
         # Snapshot the exact bytes before validating them and publish atomically.
         import grp
 
@@ -143,16 +154,14 @@ def main():
             try:
                 os.link(staged, target)
             except FileExistsError:
-                if inspect(target, args.plan_id, args.revision, release) != evidence:
+                if inspect_slot(target, args.plan_id, args.revision, release) != evidence:
                     raise ValueError('Existing production snapshot differs')
             sync_directory(target.parent)
             sync_directory(target.parent.parent)
             sync_directory(ROOT)
             sync_directory(ROOT.parent)
     elif args.action == 'ready':
-        if target.stat().st_uid != 0 or target.stat().st_mode & 0o222 or target.resolve() != target:
-            raise ValueError('Production snapshot is not immutable')
-        evidence = inspect(target, args.plan_id, args.revision, release)
+        evidence = inspect_slot(target, args.plan_id, args.revision, release)
         for unit in ('autoscribe-worker-prod-ingress.service', 'autoscribe-worker-prod-redis.service',
                      'autoscribe-prod-tunnel.service'):
             subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', unit], check=True)
@@ -162,6 +171,12 @@ def main():
             raise ValueError('Finite worker is running a different release')
         subprocess.run(['/usr/bin/sudo', '-n', '-u', 'autoscribe-pipeline', '--',
                         '/usr/bin/test', '-r', str(target)], check=True)
+    elif target.exists():
+        evidence = inspect_slot(target, args.plan_id, args.revision, release)
+        if source != target:
+            with standalone_snapshot(source, args.plan_id) as staged:
+                if inspect(staged, args.plan_id, args.revision, release)['snapshot'] != evidence['snapshot']:
+                    raise ValueError('Candidate graph differs from the existing immutable snapshot')
     else:
         with standalone_snapshot(source, args.plan_id) as staged:
             evidence = inspect(staged, args.plan_id, args.revision, release)
