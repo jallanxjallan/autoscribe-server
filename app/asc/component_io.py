@@ -72,7 +72,7 @@ def model_input(step, text, retrievals, images, timeout):
 def run_raw(executable, data, timeout, *, model=False):
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise InvalidRecord('Component unavailable')
-    env = {k: v for k, v in os.environ.items() if k in ('PATH','LANG','LC_ALL','SSL_CERT_FILE','HOME')}
+    env = {k: v for k, v in os.environ.items() if k in ('PATH','LANG','LC_ALL','HOME')}
     env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + env.get('PATH','/usr/bin:/bin')
     if model:
         if 'OPENAI_API_KEY' in os.environ:

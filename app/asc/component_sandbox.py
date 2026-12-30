@@ -1,12 +1,16 @@
 """Linux launcher for raw processing components in the qualified Biznet release."""
 import ctypes as c
 import errno
+import importlib.util
 import os
 from pathlib import Path
 import platform
 import runpy
 import socket
 import sys
+
+
+SYSTEM_CA_BUNDLE = Path('/etc/ssl/certs/ca-certificates.crt')
 
 
 class Ruleset(c.Structure):
@@ -48,7 +52,7 @@ def restrict(executable, model, shared):
                     Path('/usr/lib'), Path('/usr/lib64'), Path('/dev/urandom'),
                     Path('/etc/ld.so.cache'), Path('/etc/localtime')]
         if model:
-            readable.extend([shared, Path('/etc/ssl/certs'), Path('/etc/hosts'),
+            readable.extend([shared, SYSTEM_CA_BUNDLE, Path('/etc/hosts'),
                              Path('/etc/nsswitch.conf'), Path('/etc/resolv.conf'),
                              Path('/etc/gai.conf')])
         for path in readable:
@@ -100,6 +104,20 @@ def restrict(executable, model, shared):
         seccomp.seccomp_release(context)
 
 
+def load_common(package):
+    # The package directory is readable, but listing its parent is deliberately
+    # denied. Load this one package by path without adding that parent to sys.path.
+    spec = importlib.util.spec_from_file_location(
+        'biznet_common', package / '__init__.py',
+        submodule_search_locations=[str(package)],
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError('The installed Common package is unavailable')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+
 if __name__ == '__main__':
     script, mode, common_path = sys.argv[1:]
     executable = Path(script).resolve(strict=True)
@@ -107,6 +125,7 @@ if __name__ == '__main__':
     shared = Path(common_path).resolve(strict=True)
     restrict(executable, model, shared)
     if model:
-        sys.path.insert(0, str(shared.parent))
+        os.environ['SSL_CERT_FILE'] = str(SYSTEM_CA_BUNDLE)
+        load_common(shared)
     sys.argv = [str(executable)]
     runpy.run_path(str(executable), run_name='__main__')
